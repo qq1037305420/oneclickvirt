@@ -27,6 +27,21 @@ func TestPostgresDSNUsesURLSafeCredentialsAndIPv6(t *testing.T) {
 	}
 }
 
+func TestPostgresParamsFilterLegacyMySQLSettings(t *testing.T) {
+	params, err := postgresParams(DefaultParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"charset", "parseTime", "loc", "time_zone"} {
+		if _, exists := params[key]; exists {
+			t.Fatalf("MySQL-only parameter %q leaked into PostgreSQL DSN", key)
+		}
+	}
+	if params.Get("sslmode") != "prefer" || params.Get("timezone") != "Asia/Shanghai" {
+		t.Fatalf("PostgreSQL defaults missing after filtering: %v", params)
+	}
+}
+
 func TestOpenPostgresRejectsInvalidConfigurationBeforeNetwork(t *testing.T) {
 	tests := []struct {
 		name string
