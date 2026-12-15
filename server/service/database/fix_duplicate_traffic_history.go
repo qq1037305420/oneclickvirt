@@ -32,7 +32,7 @@ func (ds *DatabaseService) FixDuplicateTrafficHistory() error {
 			SELECT instance_id, year, month, day, hour, COUNT(*) as cnt
 			FROM instance_traffic_histories
 			GROUP BY instance_id, year, month, day, hour
-			HAVING cnt > 1
+			HAVING COUNT(*) > 1
 		) as duplicates
 	`
 	err := db.Raw(checkSQL).Scan(&duplicateCount).Error
@@ -50,19 +50,18 @@ func (ds *DatabaseService) FixDuplicateTrafficHistory() error {
 	// 删除重复数据，保留ID最小的记录
 	// 使用临时表方法，兼容性更好
 	deleteSQL := `
-		DELETE t1 FROM instance_traffic_histories t1
-		INNER JOIN (
-			SELECT instance_id, year, month, day, hour, MIN(id) as min_id
-			FROM instance_traffic_histories
-			GROUP BY instance_id, year, month, day, hour
-			HAVING COUNT(*) > 1
-		) t2 
-		ON t1.instance_id = t2.instance_id 
-		AND t1.year = t2.year 
-		AND t1.month = t2.month 
-		AND t1.day = t2.day 
-		AND t1.hour = t2.hour
-		WHERE t1.id > t2.min_id
+		DELETE FROM instance_traffic_histories
+		WHERE id IN (
+			SELECT id FROM (
+				SELECT id,
+					ROW_NUMBER() OVER (
+						PARTITION BY instance_id, year, month, day, hour
+						ORDER BY id
+					) AS duplicate_rank
+				FROM instance_traffic_histories
+			) ranked
+			WHERE duplicate_rank > 1
+		)
 	`
 
 	result := db.Exec(deleteSQL)
@@ -102,6 +101,11 @@ func (ds *DatabaseService) MigratePortsIndex() error {
 	db := ds.getDB()
 	if db == nil {
 		return fmt.Errorf("数据库连接不可用")
+	}
+	// This migration repairs a MySQL-only legacy index layout. PostgreSQL
+	// receives the current composite index directly from GORM AutoMigrate.
+	if db.Dialector.Name() == "postgres" {
+		return nil
 	}
 
 	sqlDB, err := db.DB()
@@ -173,6 +177,11 @@ func (ds *DatabaseService) MigratePortsIndex() error {
 func (ds *DatabaseService) MigrateSystemConfigIndex(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("数据库连接不可用")
+	}
+	// This is only a legacy MySQL index repair; PostgreSQL uses the current
+	// GORM model index definitions on AutoMigrate.
+	if db.Dialector.Name() == "postgres" {
+		return nil
 	}
 
 	sqlDB, err := db.DB()
