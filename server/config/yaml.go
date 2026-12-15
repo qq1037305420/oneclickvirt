@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm/clause"
 )
 
 // handleYAMLFirst 处理YAML优先的策略
@@ -26,7 +27,7 @@ func (cm *ConfigManager) handleYAMLFirst() error {
 
 	// 2. 重新从数据库加载以确保缓存一致（仅加载新格式配置，排除旧下划线格式遗留数据）
 	var configs []SystemConfig
-	if err := cm.db.Where("`key` LIKE ?", "%.%").Find(&configs).Error; err != nil {
+	if err := cm.db.Where(clause.Like{Column: clause.Column{Name: "key"}, Value: "%.%"}).Find(&configs).Error; err != nil {
 		cm.logger.Error("重新加载配置失败", zap.Error(err))
 		return err
 	}
