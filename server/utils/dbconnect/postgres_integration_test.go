@@ -64,7 +64,7 @@ func (postgresLongTextProbe) TableName() string {
 	return "compatibility_longtext_probe"
 }
 
-func TestLivePostgreSQLConnectionAndDialectUpsert(t *testing.T) {
+func TestPostgreSQLConnectionAndDialectUpsert(t *testing.T) {
 	cfg := livePostgresSettings(t)
 	db, info, err := dbconnect.Open(context.Background(), cfg, &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
