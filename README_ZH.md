@@ -131,6 +131,7 @@ docker run -d \
   -e OCV_CONTROLLER_PORT_RANGE_START=10000 \
   -e OCV_CONTROLLER_PORT_RANGE_END=10099 \
   -e FRONTEND_URL="https://your-domain.com" \
+  -e DB_TYPE="mysql" \
   -e DB_HOST="your-mysql-host" \
   -e DB_PORT="3306" \
   -e DB_NAME="oneclickvirt" \
@@ -143,11 +144,15 @@ docker run -d \
 
 **环境变量说明：**
 - `FRONTEND_URL`: 前端访问地址（必填，支持 http/https）
+- `DB_TYPE`: 数据库类型：`mysql`、`mariadb` 或 `postgres`（默认 `mysql`）
 - `DB_HOST`: 数据库主机地址
-- `DB_PORT`: 数据库端口（默认 3306）
+- `DB_PORT`: 数据库端口（MySQL/MariaDB 默认 3306，PostgreSQL 默认 5432）
 - `DB_NAME`: 数据库名称
 - `DB_USER`: 数据库用户名
 - `DB_PASSWORD`: 数据库密码
+
+使用 PostgreSQL 时，将 `DB_TYPE=postgres`、`DB_PORT=5432`，并填写相同的 `DB_HOST`、`DB_NAME`、`DB_USER` 和 `DB_PASSWORD`。PostgreSQL 账号需要能够连接维护数据库 `postgres`；如果 OneClickVirt 需要自动创建业务数据库，还需要 `CREATEDB` 权限。一体化镜像和默认 Docker Compose 仍内置 MariaDB；外接 PostgreSQL 时请使用 `no-db` 镜像。
+
 - `OCV_CONTROLLER_PORT_RANGE_START` / `OCV_CONTROLLER_PORT_RANGE_END`：Agent 控制端内穿使用的 TCP 端口范围。宿主机与容器必须发布完全相同的范围，文档默认值为 `10000-10099`。仅在预期并发内穿数量确实需要时扩大，因为 Docker 会把发布范围展开为逐端口绑定。
 
 控制端内穿监听实际运行在面板容器内部。Docker 的 `-p` 范围必须与两个 `OCV_CONTROLLER_PORT_RANGE_*` 环境变量完全一致；配置范围外的端口会被拒绝，不再出现数据库显示 active、但公网不可达的情况。源码或裸机部署不设置这两个变量时，继续保留原有的 `10000-65535` 分配范围。
