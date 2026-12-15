@@ -16,9 +16,23 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 const DefaultPostgresParams = "sslmode=prefer&timezone=Asia%2FShanghai"
+
+// postgresLongTextDialector maps GORM's MySQL-oriented longtext model tags to
+// PostgreSQL TEXT while preserving LONGTEXT capacity on MySQL and MariaDB.
+type postgresLongTextDialector struct {
+	gorm.Dialector
+}
+
+func (d postgresLongTextDialector) DataTypeOf(field *schema.Field) string {
+	if strings.EqualFold(string(field.DataType), "longtext") {
+		return "text"
+	}
+	return d.Dialector.DataTypeOf(field)
+}
 
 func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 	if cfg == nil {
@@ -26,7 +40,7 @@ func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 	}
 	options := *cfg
 	options.DisableAutomaticPing = true
-	return gorm.Open(postgres.Open(dsn), &options)
+	return gorm.Open(postgresLongTextDialector{Dialector: postgres.Open(dsn)}, &options)
 }
 
 func openPostgresPool(ctx context.Context, dsn string, cfg *gorm.Config) (*gorm.DB, error) {
