@@ -12,6 +12,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // HistoryService 流量历史记录服务
@@ -31,24 +32,27 @@ func (h *HistoryService) RecordInstanceTrafficHistory(tx *gorm.DB, instanceID, p
 	day := now.Day()
 	hour := now.Hour()
 
-	return tx.Exec(`
-		INSERT INTO instance_traffic_histories
-			(instance_id, provider_id, user_id, traffic_in, traffic_out, total_used, year, month, day, hour, record_time, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE
-			traffic_in   = ?,
-			traffic_out  = ?,
-			total_used   = ?,
-			provider_id  = ?,
-			user_id      = ?,
-			record_time  = ?,
-			updated_at   = ?
-	`, instanceID, providerID, userID,
-		data.RxMB, data.TxMB, data.RxMB+data.TxMB,
-		year, month, day, hour,
-		now, now, now,
-		data.RxMB, data.TxMB, data.RxMB+data.TxMB,
-		providerID, userID, now, now).Error
+	record := monitoringModel.InstanceTrafficHistory{
+		InstanceID: instanceID,
+		ProviderID: providerID,
+		UserID: userID,
+		TrafficIn: data.RxMB,
+		TrafficOut: data.TxMB,
+		TotalUsed: data.RxMB + data.TxMB,
+		Year: year,
+		Month: month,
+		Day: day,
+		Hour: hour,
+		RecordTime: now,
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "instance_id"}, {Name: "year"}, {Name: "month"}, {Name: "day"}, {Name: "hour"},
+		},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"traffic_in", "traffic_out", "total_used", "provider_id", "user_id", "record_time", "updated_at",
+		}),
+	}).Create(&record).Error
 }
 
 // AggregateDailyInstanceTraffic 聚合实例每日流量（从小时数据）
