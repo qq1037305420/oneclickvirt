@@ -99,7 +99,10 @@ func postgresDSN(host, port, database, username, password string, params url.Val
 		Host:   net.JoinHostPort(host, port),
 		Path:   "/" + database,
 	}
-	u.RawQuery = params.Encode()
+	// pgx/stdlib forwards runtime parameters as startup options. Keep
+	// timezone paths readable in the query value; PostgreSQL expects
+	// "Asia/Shanghai", not the percent-encoded text "Asia%2FShanghai".
+	u.RawQuery = strings.ReplaceAll(params.Encode(), "%2F", "/")
 	return u.String()
 }
 
