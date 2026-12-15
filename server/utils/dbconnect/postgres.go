@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const DefaultPostgresParams = "sslmode=prefer&TimeZone=Asia%2FShanghai"
+const DefaultPostgresParams = "sslmode=prefer&timezone=Asia%2FShanghai"
 
 func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 	if cfg == nil {
