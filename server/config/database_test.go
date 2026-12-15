@@ -105,6 +105,25 @@ func TestDecodeDatabaseSwitchesOnlyLegacyDefaultPorts(t *testing.T) {
 			t.Fatalf("engine default port not switched: type=%q port=%q", cfg.System.DbType, cfg.Mysql.Port)
 		}
 	})
+	t.Run("PostgreSQL YAML without port uses PostgreSQL default", func(t *testing.T) {
+		t.Setenv("DB_TYPE", "")
+		v := viper.New()
+		v.SetDefault("mysql.port", "3306")
+		v.SetConfigType("yaml")
+		if err := v.ReadConfig(strings.NewReader("system: {db-type: postgres}\nmysql: {path: db.internal}")); err != nil {
+			t.Fatal(err)
+		}
+		var cfg Server
+		if err := v.Unmarshal(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := DecodeDatabase(v, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Mysql.Port != "5432" {
+			t.Fatalf("PostgreSQL default port = %q, want 5432", cfg.Mysql.Port)
+		}
+	})
 	t.Run("PostgreSQL default to MySQL default", func(t *testing.T) {
 		t.Setenv("DB_TYPE", "mysql")
 		v := viper.New()
