@@ -87,6 +87,9 @@
                   <el-radio-button label="mariadb">
                     MariaDB
                   </el-radio-button>
+                  <el-radio-button label="postgres">
+                    PostgreSQL
+                  </el-radio-button>
                 </el-radio-group>
                 <div class="field-hint">
                   <el-text
@@ -125,7 +128,7 @@
                   >
                     <el-input
                       v-model="databaseForm.port"
-                      placeholder="3306"
+                      :placeholder="databaseForm.type === 'postgres' ? '5432' : '3306'"
                     />
                   </el-form-item>
                 </el-col>
