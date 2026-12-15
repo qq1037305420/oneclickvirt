@@ -54,7 +54,7 @@ export const fillInitDefaults = ({
     const databaseType = isBlank(recommendedDatabaseType) ? 'mysql' : recommendedDatabaseType
     changed = fillBlank(databaseForm, 'type', databaseType) || changed
     changed = fillBlank(databaseForm, 'host', '127.0.0.1') || changed
-    changed = fillBlank(databaseForm, 'port', '3306') || changed
+    changed = fillBlank(databaseForm, 'port', databaseType === 'postgres' || databaseType === 'postgresql' ? '5432' : '3306') || changed
     changed = fillBlank(databaseForm, 'database', 'oneclickvirt') || changed
     changed = fillBlank(databaseForm, 'username', 'root') || changed
   }
