@@ -176,6 +176,7 @@ func (dm *DatabaseManager) connect() (*gorm.DB, error) {
 	global.APP_LOG.Info("正在连接数据库...")
 
 	connectionConfig := dm.refreshConnectionConfig()
+	connectionConfig.Type = global.GetAppConfig().System.DbType
 	db, err := GormMysqlConnect(connectionConfig)
 	if err != nil {
 		dm.recordConnectionError(err)
