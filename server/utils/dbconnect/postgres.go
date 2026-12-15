@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
@@ -35,16 +36,30 @@ func (d postgresLongTextDialector) DataTypeOf(field *schema.Field) string {
 	return d.Dialector.DataTypeOf(field)
 }
 
+type postgresLongTextMigrator struct {
+	postgres.Migrator
+}
+
+func (m postgresLongTextMigrator) FullDataTypeOf(field *schema.Field) clause.Expr {
+	if strings.EqualFold(string(field.DataType), "longtext") {
+		fieldCopy := *field
+		fieldCopy.DataType = schema.DataType("text")
+		return m.Migrator.FullDataTypeOf(&fieldCopy)
+	}
+	return m.Migrator.FullDataTypeOf(field)
+}
+
 func (d postgresLongTextDialector) Migrator(db *gorm.DB) gorm.Migrator {
-	return postgres.Migrator{
+	base := postgres.Migrator{
 		Migrator: migrator.Migrator{
 			Config: migrator.Config{
 				DB:                          db,
-				Dialector:                   d,
+				Dialector:                   d.Dialector,
 				CreateIndexAfterCreateTable: true,
 			},
 		},
 	}
+	return postgresLongTextMigrator{Migrator: base}
 }
 
 func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
