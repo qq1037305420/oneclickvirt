@@ -39,6 +39,34 @@ func postgresDSN(host, port, database, username, password string, params url.Val
 	return u.String()
 }
 
+// postgresParams converts the legacy mysql config section into PostgreSQL
+// runtime parameters. MySQL driver-only options from older config.yaml files
+// must not be forwarded to pgx as PostgreSQL startup parameters.
+func postgresParams(raw string) (url.Values, error) {
+	params, err := url.ParseQuery(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("PostgreSQL 高级连接参数格式错误")
+	}
+	for key, values := range params {
+		if len(values) != 1 {
+			return nil, fmt.Errorf("数据库连接参数 %q 重复", key)
+		}
+		switch strings.ToLower(key) {
+		case "charset", "parsetime", "loc", "time_zone", "collation", "collation_connection",
+			"tls", "timeout", "readtimeout", "writetimeout",
+			"transaction_isolation", "tx_isolation", "transaction_read_only", "tx_read_only":
+			delete(params, key)
+		}
+	}
+	if params.Get("sslmode") == "" {
+		params.Set("sslmode", "prefer")
+	}
+	if params.Get("timezone") == "" && params.Get("TimeZone") == "" {
+		params.Set("timezone", "Asia/Shanghai")
+	}
+	return params, nil
+}
+
 // OpenPostgres connects with pgx through GORM's PostgreSQL dialector. When
 // AutoCreate is enabled, a missing database is created through the maintenance
 // database; no existing database or table is dropped or recreated.
@@ -70,24 +98,11 @@ func OpenPostgres(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Co
 		return nil, info, fmt.Errorf("数据库名称不能为空")
 	}
 
-	paramsText := strings.TrimSpace(m.Config)
-	if paramsText == "" || paramsText == DefaultParams {
-		paramsText = DefaultPostgresParams
-	}
-	params, err := url.ParseQuery(paramsText)
+	params, err := postgresParams(m.Config)
 	if err != nil {
-		return nil, info, fmt.Errorf("PostgreSQL 高级连接参数格式错误")
-	}
-	for key, values := range params {
-		if len(values) != 1 {
-			return nil, info, fmt.Errorf("数据库连接参数 %q 重复", key)
-		}
+		return nil, info, err
 	}
 	sslMode := strings.ToLower(strings.TrimSpace(params.Get("sslmode")))
-	if sslMode == "" {
-		sslMode = "prefer"
-		params.Set("sslmode", sslMode)
-	}
 	switch sslMode {
 	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
 	default:
