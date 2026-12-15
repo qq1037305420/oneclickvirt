@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/spf13/viper"
+
+	"oneclickvirt/utils/dbconnect"
 )
 
 func TestDatabaseSectionCompatibility(t *testing.T) {
