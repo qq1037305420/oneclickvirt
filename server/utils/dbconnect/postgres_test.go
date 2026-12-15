@@ -9,7 +9,7 @@ import (
 )
 
 func TestPostgresDSNUsesURLSafeCredentialsAndIPv6(t *testing.T) {
-	params := url.Values{"sslmode": []string{"verify-full"}, "timezone": []string{"UTC"}}
+	params := url.Values{"sslmode": []string{"verify-full"}, "timezone": []string{"Asia/Shanghai"}}
 	dsn := postgresDSN("2001:db8::1", "5432", "oneclickvirt", "user:name", " p@ss:/?#&%+\\\" ", params)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -22,8 +22,11 @@ func TestPostgresDSNUsesURLSafeCredentialsAndIPv6(t *testing.T) {
 		username != "user:name" || !hasPassword || password != " p@ss:/?#&%+\\\" " {
 		t.Fatalf("DSN changed a connection component: %#v", parsed)
 	}
-	if parsed.Query().Get("sslmode") != "verify-full" || parsed.Query().Get("timezone") != "UTC" {
+	if parsed.Query().Get("sslmode") != "verify-full" || parsed.Query().Get("timezone") != "Asia/Shanghai" {
 		t.Fatal("DSN lost PostgreSQL connection options")
+	}
+	if !strings.Contains(dsn, "timezone=Asia/Shanghai") {
+		t.Fatalf("DSN encoded the PostgreSQL timezone path: %s", dsn)
 	}
 }
 
