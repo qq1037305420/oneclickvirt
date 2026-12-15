@@ -109,7 +109,7 @@ func (p *initializationPool) QueryRowContext(_ context.Context, query string, ar
 // session parameters are withheld from that probe; TLS and authentication stay
 // unchanged. The final pool MUST apply every configured (or explicitly repaired)
 // parameter successfully before it is returned. No query-time detection / N+1.
-func Open(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Config) (*gorm.DB, Info, error) {
+func OpenMySQL(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Config) (*gorm.DB, Info, error) {
 	info := Info{Params: m.Config}
 	if strings.TrimSpace(info.Params) == "" {
 		info.Params = DefaultParams
