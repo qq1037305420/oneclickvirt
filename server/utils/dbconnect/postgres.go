@@ -1,0 +1,180 @@
+// Package dbconnect provides the PostgreSQL connection path used by startup,
+// recovery and the first-run initialization API.
+package dbconnect
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"oneclickvirt/model/config"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+const DefaultPostgresParams = "sslmode=prefer&TimeZone=Asia%2FShanghai"
+
+func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
+	if cfg == nil {
+		cfg = &gorm.Config{}
+	}
+	options := *cfg
+	options.DisableAutomaticPing = true
+	return gorm.Open(postgres.Open(dsn), &options)
+}
+
+func postgresDSN(host, port, database, username, password string, params url.Values) string {
+	u := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(username, password),
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/" + database,
+	}
+	u.RawQuery = params.Encode()
+	return u.String()
+}
+
+// OpenPostgres connects with pgx through GORM's PostgreSQL dialector. When
+// AutoCreate is enabled, a missing database is created through the maintenance
+// database; no existing database or table is dropped or recreated.
+func OpenPostgres(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Config) (*gorm.DB, Info, error) {
+	info := Info{Type: "postgres", Params: m.Config}
+	if strings.TrimSpace(m.Username) == "" {
+		return nil, info, fmt.Errorf("数据库用户名不能为空")
+	}
+	host := strings.TrimSpace(m.Path)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	if strings.ContainsAny(host, " \t\r\n/?#@()[]") {
+		return nil, info, fmt.Errorf("数据库地址必须是主机名或 IP，不包含协议和端口")
+	}
+	port := strings.TrimSpace(m.Port)
+	if port == "" {
+		port = "5432"
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return nil, info, fmt.Errorf("数据库端口必须在 1-65535 范围内")
+	}
+	database := strings.TrimSpace(m.Dbname)
+	if database == "" {
+		return nil, info, fmt.Errorf("数据库名称不能为空")
+	}
+
+	paramsText := strings.TrimSpace(m.Config)
+	if paramsText == "" || paramsText == DefaultParams {
+		paramsText = DefaultPostgresParams
+	}
+	params, err := url.ParseQuery(paramsText)
+	if err != nil {
+		return nil, info, fmt.Errorf("PostgreSQL 高级连接参数格式错误")
+	}
+	for key, values := range params {
+		if len(values) != 1 {
+			return nil, info, fmt.Errorf("数据库连接参数 %q 重复", key)
+		}
+	}
+	sslMode := strings.ToLower(strings.TrimSpace(params.Get("sslmode")))
+	if sslMode == "" {
+		sslMode = "prefer"
+		params.Set("sslmode", sslMode)
+	}
+	switch sslMode {
+	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+	default:
+		return nil, info, fmt.Errorf("不支持的 PostgreSQL SSL 模式")
+	}
+	if params.Get("TimeZone") == "" && params.Get("timezone") == "" {
+		params.Set("TimeZone", "Asia/Shanghai")
+	}
+	info.Params = params.Encode()
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if m.AutoCreate && database != "postgres" {
+		adminDSN := postgresDSN(host, port, "postgres", m.Username, m.Password, params)
+		admin, err := openPostgresGORM(adminDSN, gormConfig)
+		if err != nil {
+			return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败，请确认用户可连接 postgres 数据库")
+		}
+		adminPool, err := admin.DB()
+		if err != nil {
+			return nil, info, fmt.Errorf("获取 PostgreSQL 管理连接失败: %w", err)
+		}
+		adminPool.SetMaxOpenConns(1)
+		defer adminPool.Close()
+		if err := adminPool.PingContext(ctx); err != nil {
+			return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败: %w", err)
+		}
+		var exists bool
+		if err := admin.WithContext(ctx).
+			Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
+			Scan(&exists).Error; err != nil {
+			return nil, info, fmt.Errorf("检查 PostgreSQL 数据库是否存在失败: %w", err)
+		}
+		if !exists {
+			quotedName := "\"" + strings.ReplaceAll(database, "\"", "\"\"") + "\""
+			if err := admin.WithContext(ctx).Exec("CREATE DATABASE " + quotedName).Error; err != nil {
+				// Another initializer may have created the database between the
+				// existence check and CREATE DATABASE. Treat that race as success
+				// only after checking the catalog again.
+				var created bool
+				checkErr := admin.WithContext(ctx).
+					Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
+					Scan(&created).Error
+				if checkErr != nil || !created {
+					return nil, info, fmt.Errorf("自动创建 PostgreSQL 数据库失败；请预先创建数据库或授予 CREATEDB 权限: %w", err)
+				}
+			}
+		}
+	}
+
+	dsn := postgresDSN(host, port, database, m.Username, m.Password, params)
+	db, err := openPostgresGORM(dsn, gormConfig)
+	if err != nil {
+		return nil, info, fmt.Errorf("初始化 PostgreSQL 方言失败: %w", err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return nil, info, fmt.Errorf("获取 PostgreSQL 连接池失败: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = pool.Close()
+		}
+	}()
+	if err := pool.PingContext(ctx); err != nil {
+		return nil, info, fmt.Errorf("连接 PostgreSQL 数据库失败: %w", err)
+	}
+	if err := db.WithContext(ctx).Raw("SELECT version()").Scan(&info.Version).Error; err != nil {
+		return nil, info, fmt.Errorf("检测 PostgreSQL 版本失败: %w", err)
+	}
+
+	maxIdle, maxOpen, lifetime := m.MaxIdleConns, m.MaxOpenConns, m.MaxLifetime
+	if maxIdle <= 0 {
+		maxIdle = 20
+	}
+	if maxOpen <= 0 {
+		maxOpen = 200
+	}
+	if lifetime <= 0 {
+		lifetime = 1800
+	}
+	pool.SetMaxOpenConns(maxOpen)
+	pool.SetMaxIdleConns(maxIdle)
+	pool.SetConnMaxLifetime(time.Duration(lifetime) * time.Second)
+	pool.SetConnMaxIdleTime(10 * time.Minute)
+	keep = true
+	return db, info, nil
+}
