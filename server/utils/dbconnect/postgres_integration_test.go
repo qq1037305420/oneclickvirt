@@ -134,4 +134,45 @@ func TestLivePostgreSQLConnectionAndDialectUpsert(t *testing.T) {
 	if err := db.Exec("DROP TABLE compatibility_probe").Error; err != nil {
 		t.Fatal(err)
 	}
+
+	if err := db.Exec(`
+		CREATE TABLE compatibility_probe (
+			tenant_id INTEGER NOT NULL,
+			period_id INTEGER NOT NULL,
+			n INTEGER NOT NULL,
+			CONSTRAINT uq_compatibility_probe_period UNIQUE (tenant_id, period_id)
+		)
+	`).Error; err != nil {
+		t.Fatal(err)
+	}
+	compositeValuesSQL := `INSERT INTO compatibility_probe (tenant_id, period_id, n)
+		VALUES (3, 8, 1)
+		ON DUPLICATE KEY UPDATE n = VALUES(n)`
+	compositeAliasSQL := `INSERT INTO compatibility_probe (tenant_id, period_id, n)
+		VALUES (3, 8, 1) AS _new_row
+		ON DUPLICATE KEY UPDATE n = _new_row.n`
+	if err := dbcompat.Exec(db, compositeValuesSQL, compositeAliasSQL).Error; err != nil {
+		t.Fatalf("PostgreSQL composite-key VALUES upsert translation failed: %v", err)
+	}
+	selectAliasValuesSQL := `INSERT INTO compatibility_probe (tenant_id, period_id, n)
+		SELECT tenant_id, period_id, n
+		FROM (SELECT 3 AS tenant_id, 8 AS period_id, 2 AS n) AS _src
+		ON DUPLICATE KEY UPDATE n = VALUES(n)`
+	selectAliasRowSQL := `INSERT INTO compatibility_probe (tenant_id, period_id, n)
+		SELECT tenant_id, period_id, n
+		FROM (SELECT 3 AS tenant_id, 8 AS period_id, 2 AS n) AS _src
+		ON DUPLICATE KEY UPDATE n = _src.n`
+	if err := dbcompat.Exec(db, selectAliasValuesSQL, selectAliasRowSQL).Error; err != nil {
+		t.Fatalf("PostgreSQL SELECT/alias upsert translation failed: %v", err)
+	}
+	value = 0
+	if err := db.Raw("SELECT n FROM compatibility_probe WHERE tenant_id = ? AND period_id = ?", 3, 8).Scan(&value).Error; err != nil {
+		t.Fatal(err)
+	}
+	if value != 2 {
+		t.Fatalf("composite-key upsert value = %d, want 2", value)
+	}
+	if err := db.Exec("DROP TABLE compatibility_probe").Error; err != nil {
+		t.Fatal(err)
+	}
 }
