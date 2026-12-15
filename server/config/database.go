@@ -51,7 +51,7 @@ func NormalizeDatabaseType(value string) string {
 
 func IsSupportedDatabaseType(value string) bool {
 	switch NormalizeDatabaseType(value) {
-	case "mysql", "mariadb":
+	case "mysql", "mariadb", "postgres", "postgresql":
 		return true
 	default:
 		return false
@@ -78,13 +78,21 @@ func NormalizeDatabaseEnvValue(name, value string) string {
 
 func NormalizeDatabase(cfg *Server) {
 	cfg.System.DbType = NormalizeDatabaseType(cfg.System.DbType)
-	if cfg.System.DbType != "mysql" && cfg.System.DbType != "mariadb" {
-		cfg.System.DbType = "mysql" // wire protocol default; detection follows connect
+	switch cfg.System.DbType {
+	case "postgresql":
+		cfg.System.DbType = "postgres"
+	case "mysql", "mariadb", "postgres":
+	default:
+		cfg.System.DbType = "mysql"
+	}
+	port, params := "3306", dbconnect.DefaultParams
+	if cfg.System.DbType == "postgres" {
+		port, params = "5432", dbconnect.DefaultPostgresParams
 	}
 	for target, fallback := range map[*string]string{
-		&cfg.Mysql.Path: "127.0.0.1", &cfg.Mysql.Port: "3306",
+		&cfg.Mysql.Path: "127.0.0.1", &cfg.Mysql.Port: port,
 		&cfg.Mysql.Dbname: "oneclickvirt", &cfg.Mysql.Username: "root",
-		&cfg.Mysql.Config: dbconnect.DefaultParams, &cfg.Mysql.Engine: "InnoDB",
+		&cfg.Mysql.Config: params, &cfg.Mysql.Engine: "InnoDB",
 	} {
 		if strings.TrimSpace(*target) == "" {
 			*target = fallback
