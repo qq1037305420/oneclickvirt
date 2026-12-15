@@ -55,6 +55,15 @@ func closePostgresDB(t *testing.T, db *gorm.DB) {
 	}
 }
 
+type postgresLongTextProbe struct {
+	ID      uint   `gorm:"primaryKey"`
+	Content string `gorm:"type:longtext"`
+}
+
+func (postgresLongTextProbe) TableName() string {
+	return "compatibility_longtext_probe"
+}
+
 func TestLivePostgreSQLConnectionAndDialectUpsert(t *testing.T) {
 	cfg := livePostgresSettings(t)
 	db, info, err := dbconnect.Open(context.Background(), cfg, &gorm.Config{
@@ -74,6 +83,25 @@ func TestLivePostgreSQLConnectionAndDialectUpsert(t *testing.T) {
 	}
 	if pool.Stats().MaxOpenConnections != 7 {
 		t.Fatal("PostgreSQL connection pool tuning was overwritten")
+	}
+
+	if err := db.AutoMigrate(&postgresLongTextProbe{}); err != nil {
+		t.Fatalf("PostgreSQL LONGTEXT model migration failed: %v", err)
+	}
+	var migratedType string
+	if err := db.Raw(`
+		SELECT data_type FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = ?
+		  AND column_name = 'content'
+	`, "compatibility_longtext_probe").Scan(&migratedType).Error; err != nil {
+		t.Fatal(err)
+	}
+	if migratedType != "text" {
+		t.Fatalf("PostgreSQL longtext mapping = %q, want text", migratedType)
+	}
+	if err := db.Migrator().DropTable(&postgresLongTextProbe{}); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := db.Exec("DROP TABLE IF EXISTS compatibility_probe").Error; err != nil {
