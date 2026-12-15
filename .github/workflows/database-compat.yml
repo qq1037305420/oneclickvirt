@@ -3,6 +3,7 @@ permissions:
   contents: read
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  GOPROXY: https://proxy.golang.org|direct
 concurrency:
   group: database-compat-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: true
@@ -62,8 +63,6 @@ jobs:
       run: |
         cd server
         go test -count=1 -race -shuffle=on -timeout=2m -tags=dbintegration -v ./utils/dbconnect -run '^TestLivePostgreSQL'
-  env:
-      GOPROXY: https://proxy.golang.org|direct
 'on':
   workflow_call:
   push:
