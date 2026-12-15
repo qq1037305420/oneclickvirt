@@ -533,17 +533,17 @@ func GetPublicSystemConfig(c *gin.Context) {
 // @Router /public/recommended-db-type [get]
 func GetRecommendedDatabaseType(c *gin.Context) {
 	arch := runtime.GOARCH
-	recommendedType := global.GetAppConfig().System.DbType
-	if recommendedType != "mysql" && recommendedType != "mariadb" {
+	recommendedType := config.NormalizeDatabaseType(global.GetAppConfig().System.DbType)
+	if !config.IsSupportedDatabaseType(recommendedType) {
 		recommendedType = "mysql"
 	}
-	reason := "MySQL/MariaDB 使用相同连接协议，连接时自动检测实际服务端，无需按面板架构选择"
+	reason := "MySQL/MariaDB 使用相同连接协议，连接时自动检测实际服务端；PostgreSQL 使用独立数据库驱动"
 
 	response := map[string]interface{}{
 		"recommendedType": recommendedType,
 		"reason":          reason,
 		"architecture":    arch,
-		"supportedTypes":  []string{"mysql", "mariadb"},
+		"supportedTypes":  []string{"mysql", "mariadb", "postgres"},
 	}
 
 	common.ResponseSuccess(c, response)
