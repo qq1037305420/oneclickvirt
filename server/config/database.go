@@ -44,10 +44,11 @@ func DecodeDatabase(v *viper.Viper, cfg *Server) error {
 	if value, exists := os.LookupEnv("DB_PORT"); exists {
 		portOverride = strings.TrimSpace(NormalizeDatabaseEnvValue("DB_PORT", value))
 	}
+	portConfiguredInFile := v.InConfig("mysql.port") || v.InConfig("mariadb.port")
 	if portOverride == "" {
 		nextType := NormalizeDatabaseType(cfg.System.DbType)
 		switch {
-		case nextType == "postgres" && previousType != "postgres" && previousPort == "3306":
+		case nextType == "postgres" && (!portConfiguredInFile || (previousType != "postgres" && previousPort == "3306")):
 			cfg.Mysql.Port = "5432"
 		case nextType != "postgres" && previousType == "postgres" && previousPort == "5432":
 			cfg.Mysql.Port = "3306"
