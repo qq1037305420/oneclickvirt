@@ -54,7 +54,7 @@ type Task struct {
 	IsForceStoppable bool `json:"isForceStoppable" gorm:"default:true"` // 是否允许被强制停止
 
 	// 进度日志（每次调用 UpdateTaskProgress 时追加，JSON 格式）
-	ProgressLogs string `json:"progressLogs" gorm:"type:text"` // 进度日志（JSON数组，支持步骤、命令、输出、错误详情）
+	ProgressLogs string `json:"progressLogs" gorm:"type:longtext"` // 进度日志（JSON数组，支持步骤、命令、输出、错误详情）
 }
 
 func (t *Task) BeforeCreate(tx *gorm.DB) error {
@@ -76,8 +76,8 @@ type AuditLog struct {
 	Latency    int64          `json:"latency"`
 	ClientIP   string         `json:"clientIP" gorm:"size:64"`
 	UserAgent  string         `json:"userAgent" gorm:"size:255"`
-	Request    string         `json:"request" gorm:"type:text"`
-	Response   string         `json:"response" gorm:"type:text"`
+	Request    string         `json:"request" gorm:"type:longtext"`
+	Response   string         `json:"response" gorm:"type:longtext"`
 }
 
 // SystemConfig 系统配置模型
