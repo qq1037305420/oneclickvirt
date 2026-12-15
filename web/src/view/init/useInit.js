@@ -483,9 +483,7 @@ export default function useInit() {
       if (initForm.user.enabled) {
         validations.push(userFormRef.value.validate())
       }
-      if (databaseForm.type === 'mysql' || databaseForm.type === 'mariadb') {
-        validations.push(databaseFormRef.value.validate())
-      }
+      validations.push(databaseFormRef.value.validate())
       await Promise.all(validations)
       
       loading.value = true
@@ -531,6 +529,7 @@ export default function useInit() {
     // 自动检测并设置数据库类型
     const detection = await detectDatabaseType()
     databaseForm.type = detection.type
+    fillDatabasePort(databaseForm, detection.type)
     dbRecommendation.value = detection
     
     startPolling()
