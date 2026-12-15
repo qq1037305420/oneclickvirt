@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyDetectedDatabaseType, databaseRequestMatches, fillDatabasePort } from '../src/view/init/databaseDetection.js'
+import { applyDetectedDatabaseType, databaseRequestMatches, fillDatabaseDefaults, fillDatabasePort } from '../src/view/init/databaseDetection.js'
 
 test('detected engine changes only the label in either direction', () => {
   for (const type of ['mysql', 'mariadb']) {
@@ -20,6 +20,18 @@ test('invalid detection is ignored and only an empty port gets a default', () =>
   assert.equal(form.type, 'mariadb')
   fillDatabasePort(form, 'mariadb')
   assert.equal(form.port, '3306')
+})
+
+test('selecting PostgreSQL switches default root username but preserves custom usernames', () => {
+  const form = { type: 'mysql', port: '3306', username: 'root' }
+  fillDatabaseDefaults(form, 'postgres')
+  assert.equal(form.port, '5432')
+  assert.equal(form.username, 'postgres')
+
+  form.username = 'custom-role'
+  fillDatabaseDefaults(form, 'mysql')
+  assert.equal(form.port, '3306')
+  assert.equal(form.username, 'custom-role')
 })
 
 test('normalizes PostgreSQL and applies its default port', () => {
