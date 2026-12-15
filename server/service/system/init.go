@@ -131,27 +131,40 @@ func databaseRequestConfig(dbConfig config.DatabaseConfig) (config.MysqlConfig, 
 	m := global.GetAppConfig().Mysql.ConnectionConfig()
 	dbConfig.Type = configManager.NormalizeDatabaseType(dbConfig.Type)
 	if !configManager.IsSupportedDatabaseType(dbConfig.Type) {
-		return m, fmt.Errorf("不支持的数据库类型: %s，仅支持mysql和mariadb", dbConfig.Type)
+		return m, fmt.Errorf("不支持的数据库类型: %s，仅支持MySQL、MariaDB和PostgreSQL", dbConfig.Type)
 	}
+	m.Type = dbConfig.Type
 	m.Path, m.Port, m.Dbname = dbConfig.Host, strconv.Itoa(dbConfig.Port), dbConfig.Database
 	m.Username, m.Password, m.AutoCreate = dbConfig.Username, dbConfig.Password, true
-	if m.Config == "" {
+	if m.Config == "" || (m.Type == "postgres" && m.Config == dbconnect.DefaultParams) {
 		m.Config = dbconnect.DefaultParams
+		if m.Type == "postgres" {
+			m.Config = dbconnect.DefaultPostgresParams
+		}
 	}
 	if dbConfig.SSLMode != "" {
 		params, err := url.ParseQuery(m.Config)
 		if err != nil {
 			return m, fmt.Errorf("数据库高级连接参数格式错误")
 		}
-		switch dbConfig.SSLMode {
-		case "true", "require", "verify-full":
-			params.Set("tls", "true")
-		case "false", "disable":
-			params.Set("tls", "false")
-		case "skip-verify", "preferred":
-			params.Set("tls", dbConfig.SSLMode)
-		default:
-			return m, fmt.Errorf("不支持的数据库 TLS 模式")
+		if m.Type == "postgres" {
+			switch strings.ToLower(dbConfig.SSLMode) {
+			case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+				params.Set("sslmode", strings.ToLower(dbConfig.SSLMode))
+			default:
+				return m, fmt.Errorf("不支持的 PostgreSQL SSL 模式")
+			}
+		} else {
+			switch dbConfig.SSLMode {
+			case "true", "require", "verify-full":
+				params.Set("tls", "true")
+			case "false", "disable":
+				params.Set("tls", "false")
+			case "skip-verify", "preferred":
+				params.Set("tls", dbConfig.SSLMode)
+			default:
+				return m, fmt.Errorf("不支持的数据库 TLS 模式")
+			}
 		}
 		m.Config = params.Encode()
 	}
@@ -302,7 +315,7 @@ func (s *InitService) UpdateDatabaseConfig(dbConfig config.DatabaseConfig) error
 // normal for environment-only deployments and is therefore ignored.
 func (s *InitService) PersistDetectedDatabaseConfig(source config.MysqlConfig, configuredType string, info dbconnect.Info) error {
 	actualType := strings.ToLower(strings.TrimSpace(info.Type))
-	if actualType != "mysql" && actualType != "mariadb" {
+	if actualType != "mysql" && actualType != "mariadb" && actualType != "postgres" {
 		return fmt.Errorf("数据库探测返回了不支持的类型: %s", info.Type)
 	}
 	configuredType = strings.ToLower(strings.TrimSpace(configuredType))
@@ -387,7 +400,7 @@ func (s *InitService) updateDatabaseConfig(dbConfig config.DatabaseConfig, detec
 	dbConfig = ResolveDatabaseConfigCredentials(dbConfig)
 	dbConfig.Type = configManager.NormalizeDatabaseType(dbConfig.Type)
 	if !configManager.IsSupportedDatabaseType(dbConfig.Type) {
-		return fmt.Errorf("不支持的数据库类型: %s，仅支持mysql和mariadb", dbConfig.Type)
+		return fmt.Errorf("不支持的数据库类型: %s，仅支持MySQL、MariaDB和PostgreSQL", dbConfig.Type)
 	}
 
 	// 数据库连接参数属于系统级启动配置。ConfigManager.UpdateConfig 明确禁止
@@ -417,7 +430,12 @@ func (s *InitService) updateDatabaseConfig(dbConfig config.DatabaseConfig, detec
 		{key: mysqlKey + ".db-name", value: dbConfig.Database},
 		{key: mysqlKey + ".username", value: dbConfig.Username},
 		{key: mysqlKey + ".password", value: dbConfig.Password},
-		{key: mysqlKey + ".config", value: "charset=utf8mb4&parseTime=True&loc=Local&time_zone=%27%2B08%3A00%27"},
+		{key: mysqlKey + ".config", value: func() string {
+			if dbConfig.Type == "postgres" {
+				return dbconnect.DefaultPostgresParams
+			}
+			return dbconnect.DefaultParams
+		}()},
 		{key: mysqlKey + ".prefix", value: ""},
 		{key: mysqlKey + ".singular", value: false},
 		{key: mysqlKey + ".engine", value: "InnoDB"},
@@ -657,6 +675,7 @@ func (s *InitService) ReinitializeDatabase() error {
 		return err
 	}
 	m := cfg.Mysql.ConnectionConfig()
+	m.Type = cfg.System.DbType
 	db, info, err := dbconnect.Open(context.Background(), m, &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
