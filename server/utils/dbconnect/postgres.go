@@ -4,6 +4,7 @@ package dbconnect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,6 +27,27 @@ func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
 	options := *cfg
 	options.DisableAutomaticPing = true
 	return gorm.Open(postgres.Open(dsn), &options)
+}
+
+func openPostgresPool(ctx context.Context, dsn string, cfg *gorm.Config) (*gorm.DB, error) {
+	db, err := openPostgresGORM(dsn, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.PingContext(ctx); err != nil {
+		_ = pool.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func isPostgresDatabaseMissing(err error) bool {
+	var stateError interface{ SQLState() string }
+	return errors.As(err, &stateError) && stateError.SQLState() == "3D000"
 }
 
 func postgresDSN(host, port, database, username, password string, params url.Values) string {
@@ -82,7 +104,7 @@ func OpenPostgres(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Co
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	}
-	if strings.ContainsAny(host, " \t\r\n/?#@()[]") {
+	if strings.ContainsAny(host, " \t\r\n/?#@()[]") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
 		return nil, info, fmt.Errorf("数据库地址必须是主机名或 IP，不包含协议和端口")
 	}
 	port := strings.TrimSpace(m.Port)
@@ -116,48 +138,59 @@ func OpenPostgres(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Co
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	dsn := postgresDSN(host, port, database, m.Username, m.Password, params)
+	var db *gorm.DB
 	if m.AutoCreate && database != "postgres" {
-		adminDSN := postgresDSN(host, port, "postgres", m.Username, m.Password, params)
-		admin, err := openPostgresGORM(adminDSN, gormConfig)
+		// First try the target database. Existing managed PostgreSQL instances
+		// often restrict CONNECT on the maintenance database; they should not
+		// need that privilege when the application database already exists.
+		db, err = openPostgresPool(ctx, dsn, gormConfig)
+		if err != nil && !isPostgresDatabaseMissing(err) {
+			return nil, info, fmt.Errorf("连接 PostgreSQL 数据库失败: %w", err)
+		}
 		if err != nil {
-			return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败，请确认用户可连接 postgres 数据库")
-		}
-		adminPool, err := admin.DB()
-		if err != nil {
-			return nil, info, fmt.Errorf("获取 PostgreSQL 管理连接失败: %w", err)
-		}
-		adminPool.SetMaxOpenConns(1)
-		defer adminPool.Close()
-		if err := adminPool.PingContext(ctx); err != nil {
-			return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败: %w", err)
-		}
-		var exists bool
-		if err := admin.WithContext(ctx).
-			Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
-			Scan(&exists).Error; err != nil {
-			return nil, info, fmt.Errorf("检查 PostgreSQL 数据库是否存在失败: %w", err)
-		}
-		if !exists {
-			quotedName := "\"" + strings.ReplaceAll(database, "\"", "\"\"") + "\""
-			if err := admin.WithContext(ctx).Exec("CREATE DATABASE " + quotedName).Error; err != nil {
-				// Another initializer may have created the database between the
-				// existence check and CREATE DATABASE. Treat that race as success
-				// only after checking the catalog again.
-				var created bool
-				checkErr := admin.WithContext(ctx).
-					Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
-					Scan(&created).Error
-				if checkErr != nil || !created {
-					return nil, info, fmt.Errorf("自动创建 PostgreSQL 数据库失败；请预先创建数据库或授予 CREATEDB 权限: %w", err)
+			adminDSN := postgresDSN(host, port, "postgres", m.Username, m.Password, params)
+			admin, adminErr := openPostgresGORM(adminDSN, gormConfig)
+			if adminErr != nil {
+				return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败，请确认用户可连接 postgres 数据库")
+			}
+			adminPool, adminErr := admin.DB()
+			if adminErr != nil {
+				return nil, info, fmt.Errorf("获取 PostgreSQL 管理连接失败: %w", adminErr)
+			}
+			adminPool.SetMaxOpenConns(1)
+			defer adminPool.Close()
+			if adminErr = adminPool.PingContext(ctx); adminErr != nil {
+				return nil, info, fmt.Errorf("连接 PostgreSQL 管理数据库失败: %w", adminErr)
+			}
+			var exists bool
+			if adminErr = admin.WithContext(ctx).
+				Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
+				Scan(&exists).Error; adminErr != nil {
+				return nil, info, fmt.Errorf("检查 PostgreSQL 数据库是否存在失败: %w", adminErr)
+			}
+			if !exists {
+				quotedName := "\"" + strings.ReplaceAll(database, "\"", "\"\"") + "\""
+				if adminErr = admin.WithContext(ctx).Exec("CREATE DATABASE " + quotedName).Error; adminErr != nil {
+					// Another initializer may have created the database between the
+					// existence check and CREATE DATABASE. Treat that race as success
+					// only after checking the catalog again.
+					var created bool
+					checkErr := admin.WithContext(ctx).
+						Raw("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ?)", database).
+						Scan(&created).Error
+					if checkErr != nil || !created {
+						return nil, info, fmt.Errorf("自动创建 PostgreSQL 数据库失败；请预先创建数据库或授予 CREATEDB 权限: %w", adminErr)
+					}
 				}
 			}
 		}
 	}
-
-	dsn := postgresDSN(host, port, database, m.Username, m.Password, params)
-	db, err := openPostgresGORM(dsn, gormConfig)
-	if err != nil {
-		return nil, info, fmt.Errorf("初始化 PostgreSQL 方言失败: %w", err)
+	if db == nil {
+		db, err = openPostgresPool(ctx, dsn, gormConfig)
+		if err != nil {
+			return nil, info, fmt.Errorf("连接 PostgreSQL 数据库失败: %w", err)
+		}
 	}
 	pool, err := db.DB()
 	if err != nil {
@@ -169,9 +202,6 @@ func OpenPostgres(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Co
 			_ = pool.Close()
 		}
 	}()
-	if err := pool.PingContext(ctx); err != nil {
-		return nil, info, fmt.Errorf("连接 PostgreSQL 数据库失败: %w", err)
-	}
 	if err := db.WithContext(ctx).Raw("SELECT version()").Scan(&info.Version).Error; err != nil {
 		return nil, info, fmt.Errorf("检测 PostgreSQL 版本失败: %w", err)
 	}
