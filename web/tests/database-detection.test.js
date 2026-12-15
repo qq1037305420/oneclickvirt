@@ -30,6 +30,13 @@ test('normalizes PostgreSQL and applies its default port', () => {
   assert.equal(form.port, '5432')
 })
 
+test('initial PostgreSQL recommendation corrects the initial MySQL port', () => {
+  const form = { type: 'mysql', port: '3306' }
+  form.type = 'postgres'
+  fillDatabasePort(form, form.type)
+  assert.equal(form.port, '5432')
+})
+
 test('switching database engines replaces only the other engine default port', () => {
   const form = { type: 'postgres', port: '5432' }
   fillDatabasePort(form, 'mysql')
