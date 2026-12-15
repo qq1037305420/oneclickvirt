@@ -497,6 +497,8 @@ func GormMysqlConnect(cfg config.MysqlConfig) (*gorm.DB, error) {
 		global.APP_LOG.Warn("数据库已连接，但自动持久化引擎兼容修复失败", zap.Error(repairErr))
 	}
 
-	db.InstanceSet("gorm:table_options", "ENGINE="+m.Engine)
+	if configuredType == "mysql" || configuredType == "mariadb" || configuredType == "" {
+		db.InstanceSet("gorm:table_options", "ENGINE="+m.Engine)
+	}
 	return db, nil
 }
