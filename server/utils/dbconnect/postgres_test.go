@@ -55,8 +55,13 @@ func TestOpenPostgresRejectsInvalidConfigurationBeforeNetwork(t *testing.T) {
 
 func TestOpenDispatcherAcceptsPostgreSQLAliases(t *testing.T) {
 	for _, dbType := range []string{"postgres", "postgresql"} {
-		if dbType == "" {
-			t.Fatal("unexpected empty type")
-		}
+		t.Run(dbType, func(t *testing.T) {
+			_, _, err := Open(t.Context(), config.MysqlConfig{
+				Type: dbType, Username: "app", Dbname: "app", Config: "sslmode=skip-verify",
+			}, nil)
+			if err == nil || !strings.Contains(err.Error(), "PostgreSQL SSL") {
+				t.Fatalf("Open(%q) did not dispatch to the PostgreSQL driver: %v", dbType, err)
+			}
+		})
 	}
 }
