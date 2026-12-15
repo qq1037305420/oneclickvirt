@@ -199,6 +199,7 @@ func (dm *DatabaseManager) connect() (*gorm.DB, error) {
 func (dm *DatabaseManager) refreshConnectionConfig() config.MysqlConfig {
 	runtimeConfig := global.GetAppConfig().Mysql
 	latest := config.MysqlConfig{
+		Type:         global.GetAppConfig().System.DbType,
 		Path:         strings.TrimSpace(runtimeConfig.Path),
 		Port:         strings.TrimSpace(runtimeConfig.Port),
 		Config:       runtimeConfig.Config,
@@ -482,6 +483,7 @@ func GormMysqlConnect(cfg config.MysqlConfig) (*gorm.DB, error) {
 	if cfg.Path == "" {
 		cfg = m.ConnectionConfig()
 	}
+	cfg.Type = configuredType
 
 	db, info, err := internal.GormMysqlWithInfo(cfg)
 	if err != nil {
