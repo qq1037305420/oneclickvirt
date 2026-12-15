@@ -2,6 +2,7 @@ package config
 
 // MysqlConfig MySQL数据库配置
 type MysqlConfig struct {
+	Type         string
 	Path         string
 	Port         string
 	Config       string
