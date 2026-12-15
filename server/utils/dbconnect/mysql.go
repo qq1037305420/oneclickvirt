@@ -23,6 +23,19 @@ import (
 
 const DefaultParams = "charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai&time_zone=%27%2B08%3A00%27"
 
+// Open dispatches to the selected database driver. An empty type remains
+// MySQL for backwards compatibility with older YAML and tests.
+func Open(ctx context.Context, m config.MysqlConfig, gormConfig *gorm.Config) (*gorm.DB, Info, error) {
+	dbType := strings.ToLower(strings.TrimSpace(m.Type))
+	if dbType == "postgresql" {
+		dbType = "postgres"
+	}
+	if dbType == "postgres" {
+		return OpenPostgres(ctx, m, gormConfig)
+	}
+	return OpenMySQL(ctx, m, gormConfig)
+}
+
 type Info struct {
 	Type    string   `json:"type"`
 	Version string   `json:"version"`
