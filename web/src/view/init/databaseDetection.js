@@ -17,3 +17,13 @@ export function fillDatabasePort(form, type) {
     if (!port || port === '5432') form.port = '3306'
   }
 }
+
+export function fillDatabaseDefaults(form, type) {
+  fillDatabasePort(form, type)
+  const username = String(form.username ?? '').trim()
+  if (type === 'postgres' || type === 'postgresql') {
+    if (!username || username === 'root') form.username = 'postgres'
+  } else if (type === 'mysql' || type === 'mariadb') {
+    if (!username || username === 'postgres') form.username = 'root'
+  }
+}
