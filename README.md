@@ -420,6 +420,7 @@ The `proxmoxve` integration job uses the installer from [`oneclickvirt/pve`](htt
 * Go 1.25.0
 * Node.js 22+
 * MySQL 5.7+
+* PostgreSQL for external database deployments (use the `no-db` image; CI-tested with PostgreSQL 17)
 * npm or yarn
 
 ### Environment Deployment
@@ -440,7 +441,7 @@ go run main.go
 
 3. In development mode, there's no need to proxy the backend, as Vite already includes backend proxy requests.
 
-4. Create an empty database named `oneclickvirt` in MySQL, and record the corresponding account and password.
+4. Create an empty database named `oneclickvirt` in MySQL, MariaDB, or PostgreSQL, and record the corresponding account and password. For PostgreSQL, use the external-database (`no-db`) deployment.
 
 5. Access the frontend address, which will automatically redirect to the initialization interface. Fill in the database information and related details, then click initialize.
 
