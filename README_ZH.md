@@ -419,6 +419,7 @@ docker run -d \
 * Go 1.25.0
 * Node.js 22+
 * MySQL 5.7+
+* PostgreSQL 外接数据库（使用 `no-db` 镜像；CI 已通过 PostgreSQL 17 集成测试）
 * npm 或 yarn
 
 #### 环境部署
@@ -439,7 +440,7 @@ go run main.go
 
 3. 开发模式下不需要反代后端，vite已自带后端代理请求。
 
-5. 在mysql中创建一个空的数据库```oneclickvirt```，记录对应的账户和密码。
+5. 在 MySQL、MariaDB 或 PostgreSQL 中创建一个名为 ```oneclickvirt``` 的空数据库，并记录账户和密码。使用 PostgreSQL 时请采用外接数据库的 `no-db` 部署方式。
 
 6. 访问前端地址，自动跳转到初始化界面，填写数据库信息和相关信息，点击初始化。
 
