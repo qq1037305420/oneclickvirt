@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm/clause"
 )
 
 // flattenConfig 将嵌套配置展开为扁平的 key-value 对
@@ -62,7 +63,7 @@ func (cm *ConfigManager) loadConfigFromDB() {
 
 	// 检查是否存在数据库配置数据（仅统计新格式配置项，即 key 含"."的记录）
 	var configCount int64
-	if err := cm.db.Model(&SystemConfig{}).Where("`key` LIKE ?", "%.%").Count(&configCount).Error; err != nil {
+	if err := cm.db.Model(&SystemConfig{}).Where(clause.Like{Column: clause.Column{Name: "key"}, Value: "%.%"}).Count(&configCount).Error; err != nil {
 		cm.logger.Warn("查询数据库配置数量失败，可能是首次启动", zap.Error(err))
 		configCount = 0
 	}
@@ -133,7 +134,7 @@ func (cm *ConfigManager) handleDatabaseFirst() error {
 
 	// 3. 重新从数据库加载，确保configCache包含原有DB值和新合并的YAML值
 	var configs []SystemConfig
-	if err := cm.db.Where("`key` LIKE ?", "%.%").Order("updated_at ASC, id ASC").Find(&configs).Error; err != nil {
+	if err := cm.db.Where(clause.Like{Column: clause.Column{Name: "key"}, Value: "%.%"}).Order("updated_at ASC, id ASC").Find(&configs).Error; err != nil {
 		cm.logger.Error("重新加载配置失败", zap.Error(err))
 		return err
 	}
