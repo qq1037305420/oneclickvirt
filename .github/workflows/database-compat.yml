@@ -31,7 +31,38 @@ jobs:
       run: |
         bash scripts/tests/database_compat_integration_test.sh
         bash scripts/tests/embedded_database_integration_test.sh
-    env:
+  postgres-real-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ocv-disposable-test-postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: server/go.mod
+        cache-dependency-path: server/go.sum
+    - name: PostgreSQL connection, create database and dialect-aware upsert
+      env:
+        OCV_TEST_POSTGRES_ADDR: 127.0.0.1:5432
+        OCV_TEST_POSTGRES_PASSWORD: ocv-disposable-test-postgres
+        GOPROXY: https://proxy.golang.org|direct
+      run: |
+        cd server
+        go test -count=1 -race -shuffle=on -timeout=2m -tags=dbintegration -v ./utils/dbconnect -run '^TestLivePostgreSQL'
+  env:
       GOPROXY: https://proxy.golang.org|direct
 'on':
   workflow_call:
