@@ -22,10 +22,21 @@ test('invalid detection is ignored and only an empty port gets a default', () =>
   assert.equal(form.port, '3306')
 })
 
-test('normalizes a case-mismatched engine reported by a legacy controller', () => {
+test('normalizes PostgreSQL and applies its default port', () => {
   const form = { type: 'mysql', port: '3306' }
-  assert.equal(applyDetectedDatabaseType(form, { type: ' MariaDB ' }), true)
-  assert.equal(form.type, 'mariadb')
+  assert.equal(applyDetectedDatabaseType(form, { type: ' PostgreSQL ' }), true)
+  assert.equal(form.type, 'postgres')
+  fillDatabasePort(form, form.type)
+  assert.equal(form.port, '5432')
+})
+
+test('switching database engines replaces only the other engine default port', () => {
+  const form = { type: 'postgres', port: '5432' }
+  fillDatabasePort(form, 'mysql')
+  assert.equal(form.port, '3306')
+  form.port = '5544'
+  fillDatabasePort(form, 'postgres')
+  assert.equal(form.port, '5544')
 })
 
 test('a delayed test result must not change a newer connection form', () => {
