@@ -46,7 +46,11 @@ func DecodeDatabase(v *viper.Viper, cfg *Server) error {
 // a protocol/configuration selector; the live server is still authoritative
 // and is detected after connecting.
 func NormalizeDatabaseType(value string) string {
-	return strings.ToLower(strings.TrimSpace(value))
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "postgresql" {
+		return "postgres"
+	}
+	return value
 }
 
 func IsSupportedDatabaseType(value string) bool {
