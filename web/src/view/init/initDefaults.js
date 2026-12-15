@@ -56,7 +56,7 @@ export const fillInitDefaults = ({
     changed = fillBlank(databaseForm, 'host', '127.0.0.1') || changed
     changed = fillBlank(databaseForm, 'port', databaseType === 'postgres' || databaseType === 'postgresql' ? '5432' : '3306') || changed
     changed = fillBlank(databaseForm, 'database', 'oneclickvirt') || changed
-    changed = fillBlank(databaseForm, 'username', 'root') || changed
+    changed = fillBlank(databaseForm, 'username', databaseType === 'postgres' || databaseType === 'postgresql' ? 'postgres' : 'root') || changed
   }
 
   if (activeIndex <= INIT_STEPS.indexOf('admin')) {
