@@ -23,6 +23,8 @@ func DecodeDatabase(v *viper.Viper, cfg *Server) error {
 			}
 		}
 	}
+	previousType := NormalizeDatabaseType(cfg.System.DbType)
+	previousPort := strings.TrimSpace(cfg.Mysql.Port)
 	for name, target := range map[string]*string{
 		"DB_HOST": &cfg.Mysql.Path, "DB_PORT": &cfg.Mysql.Port,
 		"DB_NAME": &cfg.Mysql.Dbname, "DB_USER": &cfg.Mysql.Username,
@@ -38,6 +40,19 @@ func DecodeDatabase(v *viper.Viper, cfg *Server) error {
 		}
 	}
 	NormalizeDatabase(cfg)
+	portOverride := ""
+	if value, exists := os.LookupEnv("DB_PORT"); exists {
+		portOverride = strings.TrimSpace(NormalizeDatabaseEnvValue("DB_PORT", value))
+	}
+	if portOverride == "" {
+		nextType := NormalizeDatabaseType(cfg.System.DbType)
+		switch {
+		case nextType == "postgres" && previousType != "postgres" && previousPort == "3306":
+			cfg.Mysql.Port = "5432"
+		case nextType != "postgres" && previousType == "postgres" && previousPort == "5432":
+			cfg.Mysql.Port = "3306"
+		}
+	}
 	return nil
 }
 
@@ -92,20 +107,10 @@ func NormalizeDatabase(cfg *Server) {
 	port, params := "3306", dbconnect.DefaultParams
 	if cfg.System.DbType == "postgres" {
 		port, params = "5432", dbconnect.DefaultPostgresParams
-		if strings.TrimSpace(cfg.Mysql.Port) == "3306" {
-			if portOverride, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured || strings.TrimSpace(portOverride) == "" {
-				cfg.Mysql.Port = "5432"
-			}
-		}
 		if strings.TrimSpace(cfg.Mysql.Config) == dbconnect.DefaultParams {
 			cfg.Mysql.Config = dbconnect.DefaultPostgresParams
 		}
 	} else {
-		if strings.TrimSpace(cfg.Mysql.Port) == "5432" {
-			if portOverride, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured || strings.TrimSpace(portOverride) == "" {
-				cfg.Mysql.Port = "3306"
-			}
-		}
 		if strings.TrimSpace(cfg.Mysql.Config) == dbconnect.DefaultPostgresParams {
 			cfg.Mysql.Config = dbconnect.DefaultParams
 		}
