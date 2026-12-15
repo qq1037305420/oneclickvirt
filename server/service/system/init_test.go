@@ -106,7 +106,7 @@ func TestDatabaseRequestConfigNormalizesEngineHint(t *testing.T) {
 	if m.Path != "127.0.0.1" || m.Port != "3306" {
 		t.Fatalf("database request was not preserved: %+v", m)
 	}
-	if _, err := databaseRequestConfig(configModel.DatabaseConfig{Type: "postgres"}); err == nil {
+	if _, err := databaseRequestConfig(configModel.DatabaseConfig{Type: "oracle"}); err == nil {
 		t.Fatal("unknown database engine was accepted")
 	}
 }
