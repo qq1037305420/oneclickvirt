@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
 )
 
@@ -32,6 +33,18 @@ func (d postgresLongTextDialector) DataTypeOf(field *schema.Field) string {
 		return "text"
 	}
 	return d.Dialector.DataTypeOf(field)
+}
+
+func (d postgresLongTextDialector) Migrator(db *gorm.DB) gorm.Migrator {
+	return postgres.Migrator{
+		Migrator: migrator.Migrator{
+			Config: migrator.Config{
+				DB:                          db,
+				Dialector:                   d,
+				CreateIndexAfterCreateTable: true,
+			},
+		},
+	}
 }
 
 func openPostgresGORM(dsn string, cfg *gorm.Config) (*gorm.DB, error) {
