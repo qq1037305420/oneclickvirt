@@ -39,6 +39,7 @@ func Gorm() *gorm.DB {
 
 	// 初始化数据库连接（包含自动重连和心跳检测）
 	mysqlConfig := snapshot.Mysql.ConnectionConfig()
+	mysqlConfig.Type = dbType
 
 	db, err := dbManager.Initialize(mysqlConfig)
 	if err != nil {
