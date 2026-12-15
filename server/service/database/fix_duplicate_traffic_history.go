@@ -53,14 +53,16 @@ func (ds *DatabaseService) FixDuplicateTrafficHistory() error {
 		DELETE FROM instance_traffic_histories
 		WHERE id IN (
 			SELECT id FROM (
-				SELECT id,
-					ROW_NUMBER() OVER (
-						PARTITION BY instance_id, year, month, day, hour
-						ORDER BY id
-					) AS duplicate_rank
-				FROM instance_traffic_histories
-			) ranked
-			WHERE duplicate_rank > 1
+				SELECT newer.id
+				FROM instance_traffic_histories AS newer
+				INNER JOIN instance_traffic_histories AS older
+					ON newer.instance_id = older.instance_id
+					AND newer.year = older.year
+					AND newer.month = older.month
+					AND newer.day = older.day
+					AND newer.hour = older.hour
+					AND newer.id > older.id
+			) duplicate_ids
 		)
 	`
 
