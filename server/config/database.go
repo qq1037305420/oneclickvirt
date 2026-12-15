@@ -93,10 +93,21 @@ func NormalizeDatabase(cfg *Server) {
 	if cfg.System.DbType == "postgres" {
 		port, params = "5432", dbconnect.DefaultPostgresParams
 		if strings.TrimSpace(cfg.Mysql.Port) == "3306" {
-			cfg.Mysql.Port = "5432"
+			if _, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured {
+				cfg.Mysql.Port = "5432"
+			}
 		}
 		if strings.TrimSpace(cfg.Mysql.Config) == dbconnect.DefaultParams {
 			cfg.Mysql.Config = dbconnect.DefaultPostgresParams
+		}
+	} else {
+		if strings.TrimSpace(cfg.Mysql.Port) == "5432" {
+			if _, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured {
+				cfg.Mysql.Port = "3306"
+			}
+		}
+		if strings.TrimSpace(cfg.Mysql.Config) == dbconnect.DefaultPostgresParams {
+			cfg.Mysql.Config = dbconnect.DefaultParams
 		}
 	}
 	for target, fallback := range map[*string]string{
