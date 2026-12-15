@@ -65,7 +65,8 @@ func TestDatabaseTypeNormalization(t *testing.T) {
 			t.Fatalf("NormalizeDatabaseType(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
-	if !IsSupportedDatabaseType(" MariaDB ") || IsSupportedDatabaseType("postgres") {
+	if !IsSupportedDatabaseType(" MariaDB ") || !IsSupportedDatabaseType("postgres") ||
+		!IsSupportedDatabaseType(" PostgreSQL ") {
 		t.Fatal("database type support check is not normalized")
 	}
 }
