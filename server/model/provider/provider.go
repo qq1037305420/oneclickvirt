@@ -546,7 +546,7 @@ type Instance struct {
 	ImportedAt         *time.Time `json:"importedAt"`                                         // 导入时间
 	HasPortConflict    bool       `json:"hasPortConflict" gorm:"default:false"`               // 是否存在端口冲突
 	PortConflictDetail string     `json:"portConflictDetail" gorm:"type:text"`                // 端口冲突详情（JSON格式记录冲突端口信息）
-	DiscoveredData     string     `json:"discoveredData" gorm:"type:text"`                // 发现时的脱敏原始数据（JSON格式，用于调试和审计）
+	DiscoveredData     string     `json:"discoveredData" gorm:"type:longtext"`                // 发现时的脱敏原始数据（JSON格式，用于调试和审计）
 }
 
 func (i *Instance) BeforeCreate(tx *gorm.DB) error {
@@ -645,7 +645,7 @@ type HardwareTestReport struct {
 	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index;uniqueIndex:idx_hardware_report_provider_deleted,priority:2"`
 	ProviderID    uint           `json:"providerId" gorm:"uniqueIndex:idx_hardware_report_provider_deleted,priority:1"`
 	PasteURL      string         `json:"pasteUrl" gorm:"size:512"`        // 粘贴板URL，如 https://paste.spiritlhl.net/#/show/xxx.txt
-	ReportText    string         `json:"reportText" gorm:"type:text"` // 从粘贴板URL下载的报告内容
+	ReportText    string         `json:"reportText" gorm:"type:longtext"` // 从粘贴板URL下载的报告内容
 	VendorSummary string         `json:"vendorSummary" gorm:"type:text"`  // 从报告内容提取出的硬件厂商摘要
 	UpdatedBy     uint           `json:"updatedBy"`                       // 最后更新者
 }
