@@ -4,13 +4,16 @@ export function databaseRequestMatches(form, request) {
 
 export function applyDetectedDatabaseType(form, detected) {
   const type = String(detected?.type ?? '').trim().toLowerCase()
-  if (type !== 'mysql' && type !== 'mariadb') return false
-  form.type = type
+  if (type !== 'mysql' && type !== 'mariadb' && type !== 'postgres' && type !== 'postgresql') return false
+  form.type = type === 'postgresql' ? 'postgres' : type
   return true
 }
 
 export function fillDatabasePort(form, type) {
-  if ((type === 'mysql' || type === 'mariadb') && !String(form.port ?? '').trim()) {
-    form.port = '3306'
+  const port = String(form.port ?? '').trim()
+  if (type === 'postgres' || type === 'postgresql') {
+    if (!port || port === '3306') form.port = '5432'
+  } else if (type === 'mysql' || type === 'mariadb') {
+    if (!port || port === '5432') form.port = '3306'
   }
 }
