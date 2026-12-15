@@ -8,7 +8,7 @@ import { containsUnsafeUsernameContent } from '@/utils/validate'
 import { resetInitCache } from '@/router/guards'
 import { getInitErrorMessage } from './initError'
 import { INIT_STEPS, fillInitDefaults } from './initDefaults'
-import { applyDetectedDatabaseType, databaseRequestMatches, fillDatabasePort } from './databaseDetection'
+import { applyDetectedDatabaseType, databaseRequestMatches, fillDatabaseDefaults } from './databaseDetection'
 
 export default function useInit() {
   const router = useRouter()
@@ -331,8 +331,8 @@ export default function useInit() {
 
   // 数据库类型变化处理
   const onDatabaseTypeChange = (type) => {
-    // 根据数据库类型调整默认端口
-    fillDatabasePort(databaseForm, type)
+    // 根据数据库类型调整默认端口和默认管理账号，同时保留自定义值
+    fillDatabaseDefaults(databaseForm, type)
   }
 
   // 自动检测数据库类型
@@ -529,7 +529,7 @@ export default function useInit() {
     // 自动检测并设置数据库类型
     const detection = await detectDatabaseType()
     databaseForm.type = detection.type
-    fillDatabasePort(databaseForm, detection.type)
+    fillDatabaseDefaults(databaseForm, detection.type)
     dbRecommendation.value = detection
     
     startPolling()
