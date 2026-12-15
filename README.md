@@ -131,6 +131,7 @@ docker run -d \
   -e OCV_CONTROLLER_PORT_RANGE_START=10000 \
   -e OCV_CONTROLLER_PORT_RANGE_END=10099 \
   -e FRONTEND_URL="https://your-domain.com" \
+  -e DB_TYPE="mysql" \
   -e DB_HOST="your-mysql-host" \
   -e DB_PORT="3306" \
   -e DB_NAME="oneclickvirt" \
@@ -143,11 +144,15 @@ docker run -d \
 
 **Environment Variables:**
 - `FRONTEND_URL`: Frontend access URL (required, supports http/https)
+- `DB_TYPE`: Database engine: `mysql`, `mariadb`, or `postgres` (default `mysql`)
 - `DB_HOST`: Database host address
-- `DB_PORT`: Database port (default 3306)
+- `DB_PORT`: Database port (default `3306` for MySQL/MariaDB, `5432` for PostgreSQL)
 - `DB_NAME`: Database name
 - `DB_USER`: Database username
 - `DB_PASSWORD`: Database password
+
+For a PostgreSQL server, set `DB_TYPE=postgres` and `DB_PORT=5432` (keep the same `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` fields). The configured PostgreSQL role must be able to connect to the maintenance database `postgres`; it also needs the `CREATEDB` privilege if OneClickVirt has to create the application database. The built-in all-in-one image and the default Docker Compose stack still bundle MariaDB; use the `no-db` image when PostgreSQL is your external database.
+
 - `OCV_CONTROLLER_PORT_RANGE_START` / `OCV_CONTROLLER_PORT_RANGE_END`: TCP range used by controller-side Agent tunnels. Publish the identical host/container range; the documented default is `10000-10099`. Increase it only when the expected concurrent tunnel count requires more ports, because Docker expands published ranges into per-port bindings.
 
 Controller-side forwarding listens inside the panel container. The Docker `-p` range and both `OCV_CONTROLLER_PORT_RANGE_*` values must stay identical. Ports outside the configured range are rejected instead of being recorded as active but unreachable. Source or bare-metal deployments that omit both variables retain the historical `10000-65535` allocation range.
