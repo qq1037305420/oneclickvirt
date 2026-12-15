@@ -38,7 +38,7 @@ func (s *Service) syncInstanceHourlyHistory(instanceID uint, instance *providerM
 	}
 
 	err := global.APP_DB.WithContext(s.ctx).Table("pmacct_traffic_records").
-		Select("instance_id, provider_id, user_id, MAX(rx_bytes) DIV 1048576 as traffic_in, MAX(tx_bytes) DIV 1048576 as traffic_out, (MAX(rx_bytes) + MAX(tx_bytes)) DIV 1048576 as total_used").
+		Select("instance_id, provider_id, user_id, FLOOR(MAX(rx_bytes) / 1048576.0) as traffic_in, FLOOR(MAX(tx_bytes) / 1048576.0) as traffic_out, FLOOR((MAX(rx_bytes) + MAX(tx_bytes)) / 1048576.0) as total_used").
 		Where("instance_id = ? AND year = ? AND month = ? AND day = ? AND hour = ? AND deleted_at IS NULL", instanceID, year, month, day, hour).
 		Group("instance_id, provider_id, user_id, year, month, day, hour").
 		Scan(&hourlyData).Error
