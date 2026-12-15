@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const systemConfigWriteBatchSize = 100
@@ -51,11 +52,18 @@ func persistSystemConfigBatch(tx *gorm.DB, configs []SystemConfig, insertOnly bo
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
-			condition := "category = ? AND `key` IN ?"
+			keyValues := make([]interface{}, len(keys))
+			for i, key := range keys {
+				keyValues[i] = key
+			}
+			condition := clause.And(
+				clause.Eq{Column: clause.Column{Name: "category"}, Value: category},
+				clause.IN{Column: clause.Column{Name: "key"}, Values: keyValues},
+			)
 			if index == 0 {
-				query = query.Where(condition, category, keys)
+				query = query.Where(condition)
 			} else {
-				query = query.Or(condition, category, keys)
+				query = query.Or(condition)
 			}
 		}
 		var existing []SystemConfig
@@ -124,7 +132,7 @@ func persistSystemConfigBatch(tx *gorm.DB, configs []SystemConfig, insertOnly bo
 // Some upgraded databases have no category/key unique index. GORM's
 // ON CONFLICT silently inserts duplicates there, so use an explicit lookup.
 func upsertSystemConfig(tx *gorm.DB, config SystemConfig) error {
-	query := tx.Model(&SystemConfig{}).Where("category = ? AND `key` = ?", config.Category, config.Key)
+	query := tx.Model(&SystemConfig{}).Where(clause.Eq{Column: clause.Column{Name: "category"}, Value: config.Category}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: config.Key})
 	var count int64
 	if err := query.Count(&count).Error; err != nil {
 		return err
@@ -132,7 +140,7 @@ func upsertSystemConfig(tx *gorm.DB, config SystemConfig) error {
 	if count == 0 {
 		return tx.Create(&config).Error
 	}
-	return tx.Model(&SystemConfig{}).Where("category = ? AND `key` = ?", config.Category, config.Key).Updates(map[string]interface{}{
+	return tx.Model(&SystemConfig{}).Where(clause.Eq{Column: clause.Column{Name: "category"}, Value: config.Category}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: config.Key}).Updates(map[string]interface{}{
 		"value":     config.Value,
 		"is_public": config.IsPublic,
 	}).Error
@@ -140,7 +148,7 @@ func upsertSystemConfig(tx *gorm.DB, config SystemConfig) error {
 
 func insertMissingSystemConfig(tx *gorm.DB, config SystemConfig) error {
 	var count int64
-	if err := tx.Model(&SystemConfig{}).Where("category = ? AND `key` = ?", config.Category, config.Key).Count(&count).Error; err != nil {
+	if err := tx.Model(&SystemConfig{}).Where(clause.Eq{Column: clause.Column{Name: "category"}, Value: config.Category}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: config.Key}).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 {
@@ -275,7 +283,7 @@ func (cm *ConfigManager) saveConfigToDBWithTx(tx *gorm.DB, key string, value int
 
 	// 先尝试查找已存在的配置（按 category + key 复合查找，与复合唯一索引保持一致）
 	var existingConfig SystemConfig
-	err := tx.Where("category = ? AND `key` = ?", config.Category, key).First(&existingConfig).Error
+	err := tx.Where(clause.Eq{Column: clause.Column{Name: "category"}, Value: config.Category}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: key}).First(&existingConfig).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			// 记录不存在，创建新记录
