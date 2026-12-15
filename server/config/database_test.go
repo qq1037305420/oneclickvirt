@@ -45,6 +45,19 @@ func TestDatabaseSectionCompatibility(t *testing.T) {
 	}
 }
 
+func TestPostgresDatabaseDefaults(t *testing.T) {
+	cfg := Server{
+		System: System{DbType: "postgres"},
+		Mysql: Mysql{Path: "db.internal", Username: "app"},
+	}
+	NormalizeDatabase(&cfg)
+	if cfg.System.DbType != "postgres" || cfg.Mysql.Port != "5432" ||
+		cfg.Mysql.Config != dbconnect.DefaultPostgresParams {
+		t.Fatalf("PostgreSQL defaults not applied: type=%q port=%q config=%q",
+			cfg.System.DbType, cfg.Mysql.Port, cfg.Mysql.Config)
+	}
+}
+
 func TestLegacyDatabaseKeysRemainStartupOnly(t *testing.T) {
 	for _, key := range []string{"mariadb.password", "mariadb.path", "mariadb.config", "mariadb.username"} {
 		if !isSystemLevelConfig(key) {
@@ -59,6 +72,7 @@ func TestDatabaseTypeNormalization(t *testing.T) {
 	}{
 		{" MYSQL ", "mysql"},
 		{"MariaDB", "mariadb"},
+		{"PostgreSQL", "postgres"},
 		{"", ""},
 	} {
 		if got := NormalizeDatabaseType(tc.input); got != tc.want {
