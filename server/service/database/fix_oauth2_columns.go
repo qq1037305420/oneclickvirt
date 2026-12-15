@@ -31,6 +31,11 @@ func (ds *DatabaseService) FixOAuth2ColumnNames() error {
 	if db == nil {
 		return fmt.Errorf("数据库连接不可用")
 	}
+	// This repair only handles legacy MySQL column names and CHANGE COLUMN
+	// syntax. PostgreSQL schemas are created with the corrected GORM names.
+	if db.Dialector.Name() == "postgres" {
+		return nil
+	}
 
 	// 防御性检查：users 表不存在时直接跳过
 	if !db.Migrator().HasTable("users") {
