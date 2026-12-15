@@ -13,6 +13,7 @@ import (
 	"oneclickvirt/utils/dbcompat"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm/clause"
 )
 
 // aggregationInstanceInfo 内部用于记录实例层级信息的辅助结构
@@ -154,6 +155,7 @@ func (s *AggregationService) saveBatchToCacheWithInfo(
 	if len(rows) == 0 {
 		return 0, errCount
 	}
+	database := global.APP_DB
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].providerID != rows[j].providerID {
 			return rows[i].providerID < rows[j].providerID
@@ -163,6 +165,49 @@ func (s *AggregationService) saveBatchToCacheWithInfo(
 		}
 		return rows[i].instanceID < rows[j].instanceID
 	})
+
+	if database.Dialector.Name() == "postgres" {
+		records := make([]monitoringModel.InstanceTrafficHistory, 0, len(rows))
+		for _, row := range rows {
+			records = append(records, monitoringModel.InstanceTrafficHistory{
+				InstanceID: row.instanceID,
+				ProviderID: row.providerID,
+				UserID: row.userID,
+				TrafficIn: row.trafficIn,
+				TrafficOut: row.trafficOut,
+				TotalUsed: row.totalUsed,
+				Year: year,
+				Month: month,
+				Day: 0,
+				Hour: 0,
+				RecordTime: now,
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
+		}
+		conflict := clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "instance_id"}, {Name: "year"}, {Name: "month"}, {Name: "day"}, {Name: "hour"},
+			},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"provider_id", "user_id", "traffic_in", "traffic_out", "total_used", "record_time", "updated_at",
+			}),
+		}
+		const batchSize = 500
+		for start := 0; start < len(records); start += batchSize {
+			end := start + batchSize
+			if end > len(records) {
+				end = len(records)
+			}
+			if err := database.Clauses(conflict).CreateInBatches(records[start:end], end-start).Error; err != nil {
+				global.APP_LOG.Error("批量保存 PostgreSQL 流量缓存失败",
+					zap.Error(err), zap.Int("rows", len(records)))
+				return start, errCount + len(records) - start
+			}
+			successCount += end - start
+		}
+		return successCount, errCount
+	}
 
 	// 构建批量 INSERT ON DUPLICATE KEY UPDATE
 	placeholders := make([]string, len(rows))
@@ -175,7 +220,6 @@ func (s *AggregationService) saveBatchToCacheWithInfo(
 	}
 
 	valuesClause := strings.Join(placeholders, ", ")
-	database := global.APP_DB
 	var sql string
 	if dbcompat.UseRowAlias(database) {
 		// MySQL 9.0+: row-alias syntax (VALUES() removed)
@@ -239,32 +283,14 @@ func (s *AggregationService) saveToCacheWithInfo(instanceID, providerID, userID 
 		RecordTime: time.Now(),
 	}
 
-	// 使用原生SQL实现真正的 UPSERT，避免并发问题和重复数据错误
-	// 使用重复参数替代 VALUES(col)，对所有数据库版本通用
-	sql := `
-		INSERT INTO instance_traffic_histories 
-			(instance_id, provider_id, user_id, traffic_in, traffic_out, total_used, 
-			 year, month, day, hour, record_time, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-		ON DUPLICATE KEY UPDATE
-			provider_id = ?,
-			user_id = ?,
-			traffic_in = ?,
-			traffic_out = ?,
-			total_used = ?,
-			record_time = ?,
-			updated_at = NOW()
-	`
-
-	return global.APP_DB.Exec(sql,
-		record.InstanceID, record.ProviderID, record.UserID,
-		record.TrafficIn, record.TrafficOut, record.TotalUsed,
-		record.Year, record.Month, record.Day, record.Hour,
-		record.RecordTime,
-		record.ProviderID, record.UserID,
-		record.TrafficIn, record.TrafficOut, record.TotalUsed,
-		record.RecordTime,
-	).Error
+	return global.APP_DB.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "instance_id"}, {Name: "year"}, {Name: "month"}, {Name: "day"}, {Name: "hour"},
+		},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"provider_id", "user_id", "traffic_in", "traffic_out", "total_used", "record_time", "updated_at",
+		}),
+	}).Create(&record).Error
 }
 
 // saveToCache 保存流量统计到缓存表（保留用于单独调用）
