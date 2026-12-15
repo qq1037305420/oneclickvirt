@@ -126,7 +126,7 @@ func CheckInit(c *gin.Context) {
 
 // TestDatabaseConnection 测试数据库连接
 // @Summary 测试数据库连接
-// @Description 验证连接并自动检测实际 MySQL/MariaDB 服务端，修复已知跨版本参数错配；不更改凭据或降低 TLS 安全性
+// @Description 验证 MySQL/MariaDB 或 PostgreSQL 连接，并返回实际数据库类型
 // @Tags 系统初始化
 // @Accept json
 // @Produce json
@@ -144,10 +144,10 @@ func TestDatabaseConnection(c *gin.Context) {
 		return
 	}
 
-	// 支持MySQL和MariaDB
+	// 支持MySQL、MariaDB和PostgreSQL
 	req.Type = config.NormalizeDatabaseType(req.Type)
 	if !config.IsSupportedDatabaseType(req.Type) {
-		common.ResponseWithError(c, common.NewError(common.CodeValidationError, "仅支持MySQL和MariaDB数据库"))
+		common.ResponseWithError(c, common.NewError(common.CodeValidationError, "仅支持MySQL、MariaDB和PostgreSQL数据库"))
 		return
 	}
 
