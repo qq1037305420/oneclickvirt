@@ -133,13 +133,25 @@ func (s *Service) execBatchInsertIgnore(tx *gorm.DB, batch []monitoringModel.Pma
 		)
 	}
 
-	insertSQL := fmt.Sprintf(`
-		INSERT IGNORE INTO pmacct_traffic_records 
-		(instance_id, user_id, provider_id, provider_type, mapped_ip, 
-		 rx_bytes, tx_bytes, total_bytes, timestamp, 
-		 year, month, day, hour, minute, record_time)
-		VALUES %s
-	`, strings.Join(values, ","))
+	var insertSQL string
+	if tx.Dialector.Name() == "postgres" {
+		insertSQL = fmt.Sprintf(`
+			INSERT INTO pmacct_traffic_records
+			(instance_id, user_id, provider_id, provider_type, mapped_ip,
+			 rx_bytes, tx_bytes, total_bytes, timestamp,
+			 year, month, day, hour, minute, record_time)
+			VALUES %s
+			ON CONFLICT (instance_id, timestamp) DO NOTHING
+		`, strings.Join(values, ","))
+	} else {
+		insertSQL = fmt.Sprintf(`
+			INSERT IGNORE INTO pmacct_traffic_records
+			(instance_id, user_id, provider_id, provider_type, mapped_ip,
+			 rx_bytes, tx_bytes, total_bytes, timestamp,
+			 year, month, day, hour, minute, record_time)
+			VALUES %s
+		`, strings.Join(values, ","))
+	}
 
 	return tx.Exec(insertSQL, args...).Error
 }
@@ -165,6 +177,34 @@ func (s *Service) execBatchUpsert(tx *gorm.DB, batch []monitoringModel.PmacctTra
 			record.Timestamp, record.Year, record.Month, record.Day, record.Hour, record.Minute,
 			recordTimeStr,
 		)
+	}
+
+	if tx.Dialector.Name() == "postgres" {
+		insertSQL := fmt.Sprintf(`
+			INSERT INTO pmacct_traffic_records
+			(instance_id, user_id, provider_id, provider_type, mapped_ip,
+			 rx_bytes, tx_bytes, total_bytes, timestamp,
+			 year, month, day, hour, minute, record_time)
+			VALUES %s
+			ON CONFLICT (instance_id, timestamp) DO UPDATE SET
+				rx_bytes = CASE
+					WHEN (NOW() - pmacct_traffic_records.timestamp) <= INTERVAL '5 minutes'
+						OR EXCLUDED.rx_bytes > pmacct_traffic_records.rx_bytes
+					THEN EXCLUDED.rx_bytes ELSE pmacct_traffic_records.rx_bytes END,
+				tx_bytes = CASE
+					WHEN (NOW() - pmacct_traffic_records.timestamp) <= INTERVAL '5 minutes'
+						OR EXCLUDED.tx_bytes > pmacct_traffic_records.tx_bytes
+					THEN EXCLUDED.tx_bytes ELSE pmacct_traffic_records.tx_bytes END,
+				total_bytes = CASE
+					WHEN (NOW() - pmacct_traffic_records.timestamp) <= INTERVAL '5 minutes'
+						OR EXCLUDED.total_bytes > pmacct_traffic_records.total_bytes
+					THEN EXCLUDED.total_bytes ELSE pmacct_traffic_records.total_bytes END,
+				record_time = CASE
+					WHEN (NOW() - pmacct_traffic_records.timestamp) <= INTERVAL '5 minutes'
+						OR EXCLUDED.total_bytes > pmacct_traffic_records.total_bytes
+					THEN EXCLUDED.record_time ELSE pmacct_traffic_records.record_time END
+		`, strings.Join(values, ","))
+		return tx.Exec(insertSQL, args...).Error
 	}
 
 	var insertSQL string
