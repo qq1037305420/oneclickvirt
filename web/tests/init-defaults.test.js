@@ -128,6 +128,21 @@ test('database-step fill completes known blanks through all later steps', () => 
   assert.equal(forms.initForm.user.password, 'UserGenerated1!')
 })
 
+test('PostgreSQL recommendation fills the PostgreSQL default port', () => {
+  const forms = createForms()
+  Object.assign(forms.databaseForm, { type: '', port: '' })
+
+  fillInitDefaults({
+    activeStep: 'database',
+    ...forms,
+    recommendedDatabaseType: 'postgres',
+    generatePassword: () => 'GeneratedPassword1!'
+  })
+
+  assert.equal(forms.databaseForm.type, 'postgres')
+  assert.equal(forms.databaseForm.port, '5432')
+})
+
 test('an existing confirmation fills only its blank password partner', () => {
   const forms = createForms()
   Object.assign(forms.initForm.user, {
