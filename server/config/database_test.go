@@ -46,6 +46,7 @@ func TestDatabaseSectionCompatibility(t *testing.T) {
 }
 
 func TestPostgresDatabaseDefaults(t *testing.T) {
+	t.Setenv("DB_PORT", "")
 	cfg := Server{
 		System: System{DbType: "postgres"},
 		Mysql: Mysql{Path: "db.internal", Username: "app"},
@@ -55,6 +56,28 @@ func TestPostgresDatabaseDefaults(t *testing.T) {
 		cfg.Mysql.Config != dbconnect.DefaultPostgresParams {
 		t.Fatalf("PostgreSQL defaults not applied: type=%q port=%q config=%q",
 			cfg.System.DbType, cfg.Mysql.Port, cfg.Mysql.Config)
+	}
+}
+
+func TestDatabasePortOverrideIsPreserved(t *testing.T) {
+	t.Setenv("DB_PORT", "3306")
+	cfg := Server{
+		System: System{DbType: "postgres"},
+		Mysql: Mysql{Path: "db.internal", Port: "3306", Username: "app"},
+	}
+	NormalizeDatabase(&cfg)
+	if cfg.Mysql.Port != "3306" {
+		t.Fatalf("explicit PostgreSQL port override changed: %q", cfg.Mysql.Port)
+	}
+
+	t.Setenv("DB_PORT", "")
+	cfg = Server{
+		System: System{DbType: "mysql"},
+		Mysql: Mysql{Path: "db.internal", Port: "5432", Username: "app", Config: dbconnect.DefaultPostgresParams},
+	}
+	NormalizeDatabase(&cfg)
+	if cfg.Mysql.Port != "3306" || cfg.Mysql.Config != dbconnect.DefaultParams {
+		t.Fatalf("MySQL defaults not restored after switching engines: port=%q config=%q", cfg.Mysql.Port, cfg.Mysql.Config)
 	}
 }
 
