@@ -152,7 +152,7 @@
                   >
                     <el-input
                       v-model="databaseForm.username"
-                      placeholder="root"
+                      :placeholder="databaseForm.type === 'postgres' ? 'postgres' : 'root'"
                     />
                   </el-form-item>
                 </el-col>
