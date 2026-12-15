@@ -93,7 +93,7 @@ func NormalizeDatabase(cfg *Server) {
 	if cfg.System.DbType == "postgres" {
 		port, params = "5432", dbconnect.DefaultPostgresParams
 		if strings.TrimSpace(cfg.Mysql.Port) == "3306" {
-			if _, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured {
+			if portOverride, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured || strings.TrimSpace(portOverride) == "" {
 				cfg.Mysql.Port = "5432"
 			}
 		}
@@ -102,7 +102,7 @@ func NormalizeDatabase(cfg *Server) {
 		}
 	} else {
 		if strings.TrimSpace(cfg.Mysql.Port) == "5432" {
-			if _, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured {
+			if portOverride, explicitlyConfigured := os.LookupEnv("DB_PORT"); !explicitlyConfigured || strings.TrimSpace(portOverride) == "" {
 				cfg.Mysql.Port = "3306"
 			}
 		}
