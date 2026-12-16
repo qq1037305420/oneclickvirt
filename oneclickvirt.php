@@ -64,17 +64,69 @@ function oneclickvirt_serverId($params)
     return $server > 0 ? $server : ($host === 0 ? (int) ($params['id'] ?? 0) : 0);
 }
 
+/**
+ * The path may be overridden only by trusted PHP bootstrap code. The browser
+ * and the Mofang product/server forms cannot supply paths or credentials.
+ */
+function oneclickvirt_credentials($server)
+{
+    if ($server < 1) {
+        return null;
+    }
+    $path = defined('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE')
+        ? constant('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE')
+        : '/etc/oneclickvirt/mofang-credentials.json';
+    if (!is_string($path) || ($path[0] ?? '') !== '/') {
+        return null;
+    }
+    $path = realpath($path);
+    $documentRoot = !empty($_SERVER['DOCUMENT_ROOT']) ? realpath($_SERVER['DOCUMENT_ROOT']) : false;
+    if ($path === false || !is_file($path) ||
+        ($documentRoot !== false && ($path === $documentRoot ||
+            strpos($path, rtrim($documentRoot, '/') . '/') === 0))) {
+        return null;
+    }
+    $fh = @fopen($path, 'rb');
+    if ($fh === false) {
+        return null;
+    }
+    try {
+        $stat = fstat($fh);
+        // Accept only regular files, with no group write or access for others.
+        if (!$stat || ($stat['mode'] & 0170000) !== 0100000 || ($stat['mode'] & 0037) !== 0) {
+            return null;
+        }
+        $json = stream_get_contents($fh, 65537);
+    } finally {
+        fclose($fh);
+    }
+    if (!is_string($json) || strlen($json) > 65536) {
+        return null;
+    }
+    $data = json_decode($json, true);
+    $entry = is_array($data) ? ($data[(string) $server] ?? null) : null;
+    if (!is_array($entry)) {
+        return null;
+    }
+    $token = $entry['token'] ?? null;
+    $origin = $entry['origin'] ?? null;
+    if (!is_string($token) || !preg_match('/^[0-9a-f]{64}$/D', $token) || !is_string($origin) || $origin === '') {
+        return null;
+    }
+    return ['token' => $token, 'origin' => $origin];
+}
+
 function oneclickvirt_request($params, $method, $path, $options = [])
 {
     if (!preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
         return ['code' => 403, 'msg' => '专用 Token 只能调用 Provision 接口。'];
     }
-    $server = oneclickvirt_serverId($params);
-    $token = $server > 0 ? getenv('ONECLICKVIRT_TOKEN_' . $server) : false;
-    $trusted = $server > 0 ? getenv('ONECLICKVIRT_ORIGIN_' . $server) : false;
-    if (!is_string($token) || !preg_match('/^[0-9a-f]{64}$/D', $token) || !$trusted) {
-        return ['code' => 401, 'msg' => '请保存魔方服务器记录并配置专用 API Token 和 OneClickVirt HTTPS 地址。'];
+    $credentials = oneclickvirt_credentials(oneclickvirt_serverId($params));
+    if ($credentials === null) {
+        return ['code' => 401, 'msg' => '请保存魔方服务器记录，并检查服务端 Token 配置文件及权限。'];
     }
+    $token = $credentials['token'];
+    $trusted = $credentials['origin'];
     try {
         $origin = oneclickvirt_origin($params);
         $configured = parse_url(trim($trusted));

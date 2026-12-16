@@ -41,8 +41,12 @@ namespace {
         'nat_limit', 'udp_enabled', 'traffic',
     ], 'configuration slots moved');
     $raw = str_repeat('a', 64); // synthetic test credential
-    putenv('ONECLICKVIRT_TOKEN_3=' . $raw);
-    putenv('ONECLICKVIRT_ORIGIN_3=https://panel.example.test');
+    $file = tempnam(sys_get_temp_dir(), 'mofang-credentials-');
+    register_shutdown_function(function () use ($file) { @unlink($file); });
+    define('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE', $file);
+    $config = json_encode(['3' => ['token' => $raw, 'origin' => 'https://panel.example.test']]);
+    file_put_contents($file, $config);
+    chmod($file, 0600);
     Client::$responses = [['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]]];
     check(oneclickvirt_CreateAccount($params)['status'] === 'success', 'async acceptance');
     check(count(Client::$requests) === 1, 'must not request a login token');
@@ -81,7 +85,20 @@ namespace {
     $before = count(Client::$requests);
     check(oneclickvirt_TestLink(array_replace($params, ['server_ip' => 'other.example.test']))['data']['server_status'] === 0
         && count(Client::$requests) === $before, 'wrong origin received the credential');
-    putenv('ONECLICKVIRT_TOKEN_3');
+    check(oneclickvirt_TestLink(array_replace($params, ['serverid' => 4]))['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'another server received the credential');
+    chmod($file, 0644);
+    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'world-readable credentials were accepted');
+    chmod($file, 0600);
+    $_SERVER['DOCUMENT_ROOT'] = dirname($file);
+    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'a file under the site root was accepted');
+    unset($_SERVER['DOCUMENT_ROOT']);
+    file_put_contents($file, '{invalid json');
+    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'malformed credential configuration was accepted');
+    unlink($file);
     check(oneclickvirt_TestLink(array_replace($params, ['server_password' => 'must-not-fallback']))['data']['server_status'] === 0
         && count(Client::$requests) === $before, 'missing secret fell back to password login');
     echo "Mofang module tests passed\n";

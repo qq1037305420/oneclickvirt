@@ -33,14 +33,28 @@
    例如 JSON `{"name":"mofang","providerId":12,"expireDays":30}`。
    每枚 Token 只绑定一个 OneClickVirt 节点。多节点则创建不同的魔方服务器记录，
    每条记录配对应的 Token。只在创建时显示完整值。
-2. 假设魔方里的服务器记录 ID 是 **3**，将完整值写入 PHP-FPM 和运行 cron
-   的进程环境变量 `ONECLICKVIRT_TOKEN_3`，并设置
-   `ONECLICKVIRT_ORIGIN_3=https://panel.example.com`（非 443 端口需要显式写）。
-   两个进程都要能读取变量；环境值不写进仓库、商品配置或魔方的密码字段。
+2. 在**魔方服务器**上创建 `/etc/oneclickvirt/mofang-credentials.json`，
+   按魔方服务器记录 ID 配置。例如记录 ID 是 **3**：
+
+   ```json
+   {
+     "3": {
+       "origin": "https://panel.example.com",
+       "token": "在这里填签发时返回的完整 Token"
+     }
+   }
+   ```
+
+   非 443 端口要写在 `origin` 中。文件必须在网站根目录外，只给 PHP-FPM
+   和运行 cron 的服务账号读取权限（例如 `0600`，或 `0640` 加专用读组）。
+   无法使用默认路径时，可以在魔方的**服务端 PHP 启动代码**里定义
+   `ONECLICKVIRT_MOFANG_CREDENTIALS_FILE` 为另一个受保护文件的绝对路径。
+   模块不读取环境变量，不使用魔方的密码字段，也不接受从前端传入的 Token。
    OneClickVirt 存的是 SHA-256 哈希，魔方发请求用原始 Token，不发送数据库哈希。
-3. 用「测试连接」校验。如果魔方先测试后保存记录，先创建记录、取得 ID、配好变量
-   后再测。换钥时用同一 OneClickVirt 管理员、同一节点签发新 Token，更新进程环境，
-   验证连通后撤销旧 Token。不要把令牌粘贴到 VNC 或任何浏览器链接中。
+3. 用「测试连接」校验。如果魔方先测试后保存记录，先创建记录、取得 ID、配好文件
+   后再测。换钥时用同一 OneClickVirt 管理员、同一节点签发新 Token，
+   用同权限的新文件原子替换旧文件，验证连通后撤销旧 Token。不要将真实 Token
+   提交到仓库或粘贴到控制台链接。
 
 ## 管理边界
 
