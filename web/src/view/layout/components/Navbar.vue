@@ -51,16 +51,6 @@
         </div>
         <template #dropdown>
           <el-dropdown-menu>
-            <!-- 管理员视图切换按钮 -->
-            <el-dropdown-item
-              v-if="userStore.canSwitchViewMode"
-              @click="toggleViewMode"
-            >
-              <el-icon style="margin-right: 8px;">
-                <Switch />
-              </el-icon>
-              <span>{{ t('navbar.switchTo') }}{{ userStore.currentViewMode === 'admin' ? t('navbar.userView') : t('navbar.adminView') }}</span>
-            </el-dropdown-item>
             <el-dropdown-item
               divided
               @click="logout"
@@ -82,7 +72,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { Switch, SwitchButton, User, CaretBottom, Menu, Operation, Sunny, Moon } from '@element-plus/icons-vue'
+import { SwitchButton, User, CaretBottom, Menu, Operation, Sunny, Moon } from '@element-plus/icons-vue'
 import { useUserStore } from '@/pinia/modules/user'
 import { useLanguageStore } from '@/pinia/modules/language'
 import { useThemeStore } from '@/pinia/modules/theme'
@@ -108,24 +98,6 @@ const switchLanguage = () => {
   const newLang = languageStore.toggleLanguage()
   locale.value = newLang
   ElMessage.success(t('navbar.languageSwitched'))
-}
-
-const toggleViewMode = () => {
-  if (!userStore.canSwitchViewMode) {
-    ElMessage.warning(t('navbar.onlyAdminCanSwitch'))
-    return
-  }
-  
-  const newMode = userStore.currentViewMode === 'admin' ? 'user' : 'admin'
-  const success = userStore.switchViewMode(newMode)
-  
-  if (success) {
-    const viewName = newMode === 'admin' ? t('navbar.adminView') : t('navbar.userView')
-    ElMessage.success(`${t('navbar.switchedTo')}${viewName}`)
-    
-    const targetPath = newMode === 'admin' ? '/admin/dashboard' : '/user/dashboard'
-    router.push(targetPath)
-  }
 }
 
 const logout = async () => {

@@ -89,7 +89,11 @@ onMounted(async () => {
     userStore.setToken(token)
     
     // 获取完整的用户信息
-    await userStore.fetchUserInfo()
+    const session = await userStore.fetchUserInfo()
+    if (!session.success || !userStore.isAnyAdmin) {
+      userStore.clearUserData()
+      throw new Error(t('oauth2Callback.loginFailed'))
+    }
     
     // 显示成功消息
     ElMessage.success(t('oauth2Callback.welcomeBack', { username: username || t('oauth2Callback.user') }))
@@ -98,12 +102,7 @@ onMounted(async () => {
     
     // 延迟跳转，让用户看到成功提示
     setTimeout(() => {
-      // 根据用户类型跳转到相应页面
-      if (userStore.userType === 'admin' || userStore.userType === 'normal_admin') {
-        router.push('/admin/dashboard')
-      } else {
-        router.push('/user/dashboard')
-      }
+      router.push('/admin/dashboard')
     }, 1000)
     
   } catch (err) {

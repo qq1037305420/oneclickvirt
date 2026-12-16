@@ -14,7 +14,6 @@ export default function useInit() {
   const router = useRouter()
   const { t } = useI18n()
   const adminFormRef = ref()
-  const userFormRef = ref()
   const databaseFormRef = ref()
   const loading = ref(false)
   const testingConnection = ref(false)
@@ -87,25 +86,10 @@ export default function useInit() {
       confirmPassword: '',
       email: ''
     },
-    user: {
-      username: '',
-      password: '',
-      confirmPassword: '',
-      email: '',
-      enabled: false
-    }
   })
 
   const validateAdminConfirmPassword = (rule, value, callback) => {
     if (value !== initForm.admin.password) {
-      callback(new Error(t('init.validation.passwordMismatch')))
-    } else {
-      callback()
-    }
-  }
-
-  const validateUserConfirmPassword = (rule, value, callback) => {
-    if (value !== initForm.user.password) {
       callback(new Error(t('init.validation.passwordMismatch')))
     } else {
       callback()
@@ -181,26 +165,6 @@ export default function useInit() {
     ]
   }
 
-  const userRules = {
-    username: [
-      { required: true, message: t('init.validation.userUsernameRequired'), trigger: 'blur' },
-      { min: 3, max: 20, message: t('init.validation.usernameLength'), trigger: 'blur' },
-      { validator: validateUsernameSafety, trigger: 'blur' }
-    ],
-    password: [
-      { required: true, message: t('init.validation.userPasswordRequired'), trigger: 'blur' },
-      { validator: validatePassword, trigger: 'blur' }
-    ],
-    confirmPassword: [
-      { required: true, message: t('init.validation.confirmPasswordRequired'), trigger: 'blur' },
-      { validator: validateUserConfirmPassword, trigger: 'blur' }
-    ],
-    email: [
-      { required: true, message: t('init.validation.userEmailRequired'), trigger: 'blur' },
-      { type: 'email', message: t('init.validation.emailFormat'), trigger: 'blur' }
-    ]
-  }
-
   // 数据库配置验证规则
   const databaseRules = {
     type: [
@@ -230,22 +194,10 @@ export default function useInit() {
                        initForm.admin.email &&
                        initForm.admin.password === initForm.admin.confirmPassword
     
-    // 检查普通用户表单（禁用时跳过验证）
-    const userValid = !initForm.user.enabled || (
-                      initForm.user.username && 
-                      initForm.user.password && 
-                      initForm.user.confirmPassword && 
-                      initForm.user.email &&
-                      initForm.user.password === initForm.user.confirmPassword)
-    
-    // 检查数据库配置
-    const dbValid = databaseForm.type && 
-                    databaseForm.host && 
-                    databaseForm.port && 
-                    databaseForm.database && 
-                    databaseForm.username
-    
-    return adminValid && userValid && dbValid
+    const dbValid = databaseForm.type && databaseForm.host && databaseForm.port &&
+                    databaseForm.database && databaseForm.username
+
+    return adminValid && dbValid
   })
 
   const checkInitStatus = async () => {
@@ -480,9 +432,6 @@ export default function useInit() {
     
     try {
       const validations = [adminFormRef.value.validate()]
-      if (initForm.user.enabled) {
-        validations.push(userFormRef.value.validate())
-      }
       validations.push(databaseFormRef.value.validate())
       await Promise.all(validations)
       
@@ -494,12 +443,6 @@ export default function useInit() {
           username: initForm.admin.username,
           password: initForm.admin.password,
           email: initForm.admin.email
-        },
-        user: {
-          username: initForm.user.username,
-          password: initForm.user.password,
-          email: initForm.user.email,
-          enabled: initForm.user.enabled
         },
         database: databaseForm
       }
@@ -541,14 +484,14 @@ export default function useInit() {
   })
 
   return {
-    adminFormRef, userFormRef, databaseFormRef,
+    adminFormRef, databaseFormRef,
     loading, testingConnection, connectionTestResult,
     activeTab, dbRecommendation,
     showProgress, progressStatus, progressSteps,
     progressPercent, progressBarStatus, progressTagType, progressStatusText,
     stepIndex,
     databaseForm, initForm,
-    adminRules, userRules, databaseRules,
+    adminRules, databaseRules,
     isFormValid,
     nextStep, prevStep,
     onDatabaseTypeChange, fillDefaultData,

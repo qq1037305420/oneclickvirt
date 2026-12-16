@@ -219,9 +219,6 @@ func (s *InitService) AutoMigrateTables() error {
 		&systemModel.JWTSecret{},
 
 		// 邀请码/兑换码
-		&systemModel.InviteCode{},
-		&systemModel.InviteCodeUsage{},
-		&systemModel.RedemptionCode{},
 
 		// 权限管理表
 		&permissionModel.UserPermission{},

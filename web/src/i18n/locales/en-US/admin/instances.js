@@ -1,4 +1,8 @@
 export default {
+  provision: "Provision instance",
+  provisionImage: "Image",
+  provisionImageHint: "Image name or provider-specific reference",
+  provisionQueued: "Provisioning task {id} queued. See Tasks for progress.",
   title: "Instance Management",
   allInstances: "All Instances",
   userInstances: "User Instances",

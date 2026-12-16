@@ -169,16 +169,6 @@
       <span style="color: #666; font-size: 14px;">{{ $t('admin.providers.applicationControl') }}</span>
     </el-divider>
 
-    <el-form-item
-      :label="$t('admin.providers.redeemCodeOnly')"
-      prop="redeemCodeOnly"
-    >
-      <el-switch
-        v-model="modelValue.redeemCodeOnly"
-        :active-text="$t('common.yes')"
-        :inactive-text="$t('common.no')"
-      />
-    </el-form-item>
     <div
       class="form-tip"
       style="margin-top: -10px; margin-bottom: 15px; margin-left: 120px;"

@@ -35,12 +35,6 @@
           >
             {{ t('home.nav.login') }}
           </router-link>
-          <router-link
-            to="/register"
-            class="nav-link primary"
-          >
-            {{ t('home.nav.register') }}
-          </router-link>
         </nav>
       </div>
     </header>
@@ -62,12 +56,6 @@
               class="btn btn-primary"
             >
               {{ t('home.hero.loginButton') }}
-            </router-link>
-            <router-link
-              to="/register"
-              class="btn btn-secondary"
-            >
-              {{ t('home.hero.registerButton') }}
             </router-link>
           </div>
         </div>

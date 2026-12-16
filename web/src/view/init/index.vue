@@ -57,7 +57,6 @@
           >
             <el-step :title="t('init.database.tabLabel')" />
             <el-step :title="t('init.admin.tabLabel')" />
-            <el-step :title="t('init.user.tabLabel')" />
           </el-steps>
 
           <!-- Step 1: Database -->
@@ -261,95 +260,6 @@
             </el-form>
           </div>
 
-          <!-- Step 3: User -->
-          <div
-            v-show="activeTab === 'user'"
-            class="step-content"
-          >
-            <el-form
-              ref="userFormRef"
-              :model="initForm.user"
-              :rules="userRules"
-              label-position="top"
-              size="large"
-            >
-              <el-form-item :label="t('init.user.enableStatus')">
-                <div class="enable-toggle">
-                  <el-switch
-                    v-model="initForm.user.enabled"
-                    :active-text="t('common.enabled')"
-                    :inactive-text="t('common.disabled')"
-                  />
-                  <el-text
-                    size="small"
-                    type="warning"
-                    class="enable-hint"
-                  >
-                    {{ t('init.user.enableHint') }}
-                  </el-text>
-                </div>
-              </el-form-item>
-              <template v-if="initForm.user.enabled">
-                <el-form-item
-                  :label="t('init.user.username')"
-                  prop="username"
-                >
-                  <el-input
-                    v-model="initForm.user.username"
-                    :placeholder="t('init.user.usernamePlaceholder')"
-                    clearable
-                    prefix-icon="User"
-                  />
-                </el-form-item>
-                <el-form-item
-                  :label="t('init.user.password')"
-                  prop="password"
-                >
-                  <el-input
-                    v-model="initForm.user.password"
-                    type="password"
-                    :placeholder="t('init.user.passwordPlaceholder')"
-                    show-password
-                    clearable
-                    prefix-icon="Lock"
-                  />
-                  <div class="field-hint">
-                    <el-text
-                      size="small"
-                      type="info"
-                    >
-                      {{ t('init.user.passwordHint') }}
-                    </el-text>
-                  </div>
-                </el-form-item>
-                <el-form-item
-                  :label="t('init.user.confirmPassword')"
-                  prop="confirmPassword"
-                >
-                  <el-input
-                    v-model="initForm.user.confirmPassword"
-                    type="password"
-                    :placeholder="t('init.user.confirmPasswordPlaceholder')"
-                    show-password
-                    clearable
-                    prefix-icon="Lock"
-                  />
-                </el-form-item>
-                <el-form-item
-                  :label="t('init.user.email')"
-                  prop="email"
-                >
-                  <el-input
-                    v-model="initForm.user.email"
-                    :placeholder="t('init.user.emailPlaceholder')"
-                    clearable
-                    prefix-icon="Message"
-                  />
-                </el-form-item>
-              </template>
-            </el-form>
-          </div>
-
           <!-- Navigation buttons -->
           <div class="init-actions">
             <el-button
@@ -369,7 +279,7 @@
             </el-button>
             <div style="flex: 1" />
             <el-button
-              v-if="activeTab !== 'user'"
+              v-if="activeTab !== 'admin'"
               type="primary"
               size="large"
               @click="nextStep"
@@ -404,14 +314,14 @@ const { t, locale } = useI18n()
 const languageStore = useLanguageStore()
 
 const {
-  adminFormRef, userFormRef, databaseFormRef,
+  adminFormRef, databaseFormRef,
   loading, testingConnection, connectionTestResult,
   activeTab, dbRecommendation,
   showProgress, progressStatus, progressSteps,
   progressPercent, progressBarStatus, progressTagType, progressStatusText,
   stepIndex,
   databaseForm, initForm,
-  adminRules, userRules, databaseRules,
+  adminRules, databaseRules,
   isFormValid,
   nextStep, prevStep,
   onDatabaseTypeChange, fillDefaultData,

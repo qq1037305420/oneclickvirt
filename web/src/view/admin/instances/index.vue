@@ -5,6 +5,9 @@
         <div class="header-row">
           <span>{{ $t('admin.instances.title') }}</span>
           <div class="header-actions">
+            <el-button type="primary" @click="provisionOpen = true">
+              {{ $t('admin.instances.provision') }}
+            </el-button>
             <el-button
               v-if="selectedInstances.length > 0"
               type="success"
@@ -363,14 +366,6 @@
               </el-tooltip>
               <el-button
                 size="small"
-                type="warning"
-                :disabled="!canOpenInstanceDetail(scope.row)"
-                @click="showTransferDialog(scope.row)"
-              >
-                {{ $t('admin.instances.transfer') }}
-              </el-button>
-              <el-button
-                size="small"
                 type="success"
                 :loading="shareLinkLoadingIds.has(scope.row.id)"
                 :disabled="!canOpenInstanceDetail(scope.row) || shareLinkLoadingIds.has(scope.row.id)"
@@ -716,6 +711,8 @@
       @updated="refreshInstanceAccess"
     />
 
+    <ProvisionInstanceDialog v-model="provisionOpen" @created="loadInstances" />
+
     <VNCDialog
       v-if="consoleInstance"
       v-model="consoleDialogVisible"
@@ -724,56 +721,12 @@
       scope="admin"
     />
 
-    <!-- 转移实例对话框 -->
-    <el-dialog
-      v-model="transferDialogVisible"
-      :title="$t('admin.instances.transferInstance')"
-      width="400px"
-    >
-      <el-form label-width="100px">
-        <el-form-item :label="$t('admin.instances.instanceName')">
-          <el-input
-            :model-value="transferForm.instanceName"
-            disabled
-          />
-        </el-form-item>
-        <el-form-item :label="$t('admin.instances.targetUserId')">
-          <el-select
-            v-model="transferForm.targetUserId"
-            filterable
-            remote
-            :remote-method="searchUsers"
-            :loading="searchingUsers"
-            :placeholder="$t('admin.instances.searchUserPlaceholder')"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="user in userOptions"
-              :key="user.id"
-              :label="`${user.nickname || user.username} (ID: ${user.id})`"
-              :value="user.id"
-            />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="transferDialogVisible = false">
-          {{ $t('common.cancel') }}
-        </el-button>
-        <el-button
-          type="primary"
-          :loading="transferLoading"
-          @click="confirmTransfer"
-        >
-          {{ $t('common.confirm') }}
-        </el-button>
-      </template>
-    </el-dialog>
+
   </div>
 </template>
 
 <script setup>
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { 
   VideoPlay, 
   VideoPause, 
@@ -787,23 +740,26 @@ import {
   Monitor
 } from '@element-plus/icons-vue'
 import { useInstanceManagement } from './composables/useInstanceManagement'
+import ProvisionInstanceDialog from './components/ProvisionInstanceDialog.vue'
 import EgressDialog from './components/EgressDialog.vue'
 import InstanceAccessDialog from './components/InstanceAccessDialog.vue'
 import VNCDialog from '@/components/VNCDialog.vue'
 import InstanceAlias from '@/components/InstanceAlias.vue'
 
+const provisionOpen = ref(false)
+
 const {
   instances, loading, detailDialogVisible, actionDialogVisible, egressDialogVisible, accessDialogVisible, consoleDialogVisible, accessLoading,
   selectedInstance, actionInstance, egressInstance, accessInstance, consoleInstance, actionLoading, batchActionLoading, shareLinkLoadingIds, passwordResetPendingIds, showPassword,
-  selectedInstances, transferDialogVisible, transferLoading, transferForm, tableRef,
+  selectedInstances, tableRef,
   filters, pagination,
   loadInstances, handleSearch, handleReset, handleSizeChange, handleCurrentChange,
   viewInstanceDetail, showActionDialog, showEgressDialog, showInstanceAccessDialog, refreshInstanceAccess, performAction,
   getStatusType, getStatusText, formatDate, formatMemory, formatDisk, formatTraffic,
   isExpired, isExpiringSoon, openSSHTerminal, openConsole,
   handleSelectionChange, batchDeleteInstances, batchStartInstances, batchStopInstances,
-  showTransferDialog, confirmTransfer, handleWindowResize,
-  searchUsers, searchingUsers, userOptions, canOpenInstanceDetail, isInstanceBusy, createShareLink
+  handleWindowResize,
+  canOpenInstanceDetail, isInstanceBusy, createShareLink
 } = useInstanceManagement()
 
 onMounted(() => {

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { login, adminLogin, getUserInfo, logout } from '@/api/auth'
+import { adminLogin, getUserInfo, logout } from '@/api/auth'
 import { ElMessage } from 'element-plus'
 import i18n from '@/i18n'
 
@@ -8,10 +8,7 @@ export const useUserStore = defineStore('user', {
     token: sessionStorage.getItem('token') || '',
     user: null,
     userType: sessionStorage.getItem('userType') || 'user',
-    permissions: [],
-    // viewMode: 管理员可以切换视图模式（'admin' 或 'user'）
-    // 普通用户的 viewMode 始终跟随 userType
-    viewMode: sessionStorage.getItem('viewMode') || sessionStorage.getItem('userType') || 'user'
+    permissions: []
   }),
 
   getters: {
@@ -20,11 +17,7 @@ export const useUserStore = defineStore('user', {
     isNormalAdmin: (state) => state.userType === 'normal_admin',
     isAnyAdmin: (state) => state.userType === 'admin' || state.userType === 'normal_admin',
     isUser: (state) => state.userType === 'user',
-    userInfo: (state) => state.user || {},
-    // 当前视图模式（管理员可以切换为用户视图）
-    currentViewMode: (state) => state.viewMode,
-    // 是否可以切换视图模式（管理员和普通管理员可以）
-    canSwitchViewMode: (state) => state.userType === 'admin' || state.userType === 'normal_admin'
+    userInfo: (state) => state.user || {}
   },
 
   actions: {
@@ -38,50 +31,12 @@ export const useUserStore = defineStore('user', {
       if (user.userType) {
         this.userType = user.userType
         sessionStorage.setItem('userType', user.userType)
-        
-        // 初始化 viewMode：只在首次登录或 viewMode 未设置时初始化
-        const savedViewMode = sessionStorage.getItem('viewMode')
-        
-        // 普通用户的 viewMode 始终为 'user'，不允许切换
-        if (user.userType === 'user') {
-          this.viewMode = 'user'
-          sessionStorage.setItem('viewMode', 'user')
-        } else if (user.userType === 'admin' || user.userType === 'normal_admin') {
-          // 管理员和普通管理员可以切换视图
-          if (!savedViewMode) {
-            // 首次登录：默认为对应的管理视图
-            this.viewMode = user.userType
-            sessionStorage.setItem('viewMode', user.userType)
-          } else if (!this.viewMode) {
-            // 如果 state 中的 viewMode 为空但 sessionStorage 中有值，恢复它
-            this.viewMode = savedViewMode
-          }
-          // 如果 this.viewMode 已有值，说明管理员已切换视图，保持不变
-        }
+
       }
     },
 
     setPermissions(permissions) {
       this.permissions = permissions
-    },
-
-    async userLogin(loginForm) {
-      // 必需的字段
-      const loginData = {
-        ...loginForm,
-        loginType: 'username',
-        userType: 'user'
-      }
-      const response = await login(loginData)
-      if (response.code === 200) {
-        this.setToken(response.data.token)
-        // 使用服务器返回的实际用户类型，而不是硬编码
-        const userType = response.data.user?.userType || 'user'
-        this.setUser({ ...response.data.user, userType: userType })
-        return { success: true }
-      } else {
-        return { success: false, message: response.msg }
-      }
     },
 
     async adminLogin(loginForm) {
@@ -179,7 +134,6 @@ export const useUserStore = defineStore('user', {
       this.token = ''
       this.user = null
       this.userType = 'user'
-      this.viewMode = 'user'
       this.permissions = []
       sessionStorage.removeItem('token')
       sessionStorage.removeItem('userType')
@@ -187,33 +141,6 @@ export const useUserStore = defineStore('user', {
       // 同时清除localStorage中的token，防止残留
       localStorage.removeItem('token')
       localStorage.removeItem('username')
-    },
-
-    // 切换视图模式（管理员和普通管理员可用）
-    switchViewMode(mode) {
-      if (this.userType !== 'admin' && this.userType !== 'normal_admin') {
-        console.warn('只有管理员可以切换视图模式')
-        return false
-      }
-      
-      if (mode !== 'admin' && mode !== 'normal_admin' && mode !== 'user') {
-        console.warn('无效的视图模式:', mode)
-        return false
-      }
-      
-      this.viewMode = mode
-      sessionStorage.setItem('viewMode', mode)
-      return true
-    },
-
-    // 切换到管理员视图
-    switchToAdminView() {
-      return this.switchViewMode(this.userType === 'normal_admin' ? 'normal_admin' : 'admin')
-    },
-
-    // 切换到用户视图
-    switchToUserView() {
-      return this.switchViewMode('user')
     },
 
     // 检查权限

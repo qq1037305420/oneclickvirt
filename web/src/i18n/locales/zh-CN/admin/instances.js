@@ -1,4 +1,8 @@
 export default {
+  provision: "创建实例",
+  provisionImage: "镜像",
+  provisionImageHint: "请输入镜像名称或节点支持的镜像标识",
+  provisionQueued: "创建任务 {id} 已入队，请到任务管理查看进度。",
   title: "实例管理",
   allInstances: "所有实例",
   userInstances: "用户实例",

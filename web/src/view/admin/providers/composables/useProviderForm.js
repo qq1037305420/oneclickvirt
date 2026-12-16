@@ -130,7 +130,6 @@ const buildDefaultForm = () => ({
   containerWriteIoLimit: '',
   vmReadIoLimit: '',
   vmWriteIoLimit: '',
-  redeemCodeOnly: false,
   discoverMode: false,
   autoImport: true,
   autoAdjustQuota: true,
@@ -319,7 +318,6 @@ export function useProviderForm(loadProviders) {
     addProviderForm.containerWriteIoLimit = provider.containerWriteIoLimit || ''
     addProviderForm.vmReadIoLimit = provider.vmReadIoLimit || ''
     addProviderForm.vmWriteIoLimit = provider.vmWriteIoLimit || ''
-    addProviderForm.redeemCodeOnly = provider.redeemCodeOnly !== undefined ? provider.redeemCodeOnly : false
     addProviderForm.gpuEnabled = provider.gpuEnabled !== undefined ? provider.gpuEnabled : false
     addProviderForm.gpuDeviceIds = provider.gpuDeviceIds || ''
     // Proxmox 网桥配置
@@ -513,7 +511,6 @@ export function useProviderForm(loadProviders) {
         containerMemorySwap: formData.containerMemorySwap !== undefined ? formData.containerMemorySwap : true,
         containerMaxProcesses: formData.containerMaxProcesses || 0,
         containerDiskIoLimit: formData.containerDiskIoLimit || '',
-        redeemCodeOnly: formData.redeemCodeOnly !== undefined ? formData.redeemCodeOnly : false,
         gpuEnabled: formData.gpuEnabled !== undefined ? formData.gpuEnabled : false,
         gpuDeviceIds: formData.gpuDeviceIds || '',
         nodeInstallType: formData.nodeInstallType || 'script',
