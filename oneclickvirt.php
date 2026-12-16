@@ -64,77 +64,21 @@ function oneclickvirt_serverId($params)
     return $server > 0 ? $server : ($host === 0 ? (int) ($params['id'] ?? 0) : 0);
 }
 
-/**
- * The path may be overridden only by trusted PHP bootstrap code. The browser
- * and the Mofang product/server forms cannot supply paths or credentials.
- */
-function oneclickvirt_credentials($server)
-{
-    if ($server < 1) {
-        return null;
-    }
-    $path = defined('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE')
-        ? constant('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE')
-        : '/etc/oneclickvirt/mofang-credentials.json';
-    if (!is_string($path) || ($path[0] ?? '') !== '/') {
-        return null;
-    }
-    $path = realpath($path);
-    $documentRoot = !empty($_SERVER['DOCUMENT_ROOT']) ? realpath($_SERVER['DOCUMENT_ROOT']) : false;
-    if ($path === false || !is_file($path) ||
-        ($documentRoot !== false && ($path === $documentRoot ||
-            strpos($path, rtrim($documentRoot, '/') . '/') === 0))) {
-        return null;
-    }
-    $fh = @fopen($path, 'rb');
-    if ($fh === false) {
-        return null;
-    }
-    try {
-        $stat = fstat($fh);
-        // Accept only regular files, with no group write or access for others.
-        if (!$stat || ($stat['mode'] & 0170000) !== 0100000 || ($stat['mode'] & 0037) !== 0) {
-            return null;
-        }
-        $json = stream_get_contents($fh, 65537);
-    } finally {
-        fclose($fh);
-    }
-    if (!is_string($json) || strlen($json) > 65536) {
-        return null;
-    }
-    $data = json_decode($json, true);
-    $entry = is_array($data) ? ($data[(string) $server] ?? null) : null;
-    if (!is_array($entry)) {
-        return null;
-    }
-    $token = $entry['token'] ?? null;
-    $origin = $entry['origin'] ?? null;
-    if (!is_string($token) || !preg_match('/^[0-9a-f]{64}$/D', $token) || !is_string($origin) || $origin === '') {
-        return null;
-    }
-    return ['token' => $token, 'origin' => $origin];
-}
-
 function oneclickvirt_request($params, $method, $path, $options = [])
 {
     if (!preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
         return ['code' => 403, 'msg' => '专用 Token 只能调用 Provision 接口。'];
     }
-    $credentials = oneclickvirt_credentials(oneclickvirt_serverId($params));
-    if ($credentials === null) {
-        return ['code' => 401, 'msg' => '请保存魔方服务器记录，并检查服务端 Token 配置文件及权限。'];
-    }
-    $token = $credentials['token'];
-    $trusted = $credentials['origin'];
     try {
         $origin = oneclickvirt_origin($params);
-        $configured = parse_url(trim($trusted));
-        if (!$configured || ($configured['scheme'] ?? '') !== 'https' ||
-            empty($configured['host']) || isset($configured['user']) || isset($configured['pass']) || isset($configured['query']) || isset($configured['fragment']) ||
-            !in_array($configured['path'] ?? '', ['', '/'], true) ||
-            strcasecmp($origin, 'https://' . $configured['host'] . ':' . ($configured['port'] ?? 443)) !== 0) {
-            return ['code' => 403, 'msg' => '魔方服务器地址和专用 Token 绑定地址不一致。'];
+        $token = $params['server_hash'] ?? $params['hash'] ?? null;
+        if ($token === null && ($id = oneclickvirt_serverId($params)) > 0) {
+            // Some Mofang versions omit hash from their module callback args.
+            $token = Db::name('servers')->where('id', $id)->where('type', 'oneclickvirt')->value('hash');
+        }
+        $token = is_string($token) ? trim($token) : '';
+        if (!preg_match('/^[0-9a-f]{64}$/D', $token)) {
+            return ['code' => 401, 'msg' => '请在魔方服务器的 Hash 字段保存完整的 64 字符 Provision Token。'];
         }
         $client = new Client(['base_uri' => $origin, 'timeout' => 15, 'connect_timeout' => 5,
             'verify' => true, 'allow_redirects' => false, 'http_errors' => false]);
@@ -270,7 +214,7 @@ function oneclickvirt_FiveMinuteCron()
     $cursor = 0;
     do {
         $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
-            ->field('a.id hostid, a.serverid, c.ip_address server_ip, c.port, c.secure')
+            ->field('a.id hostid, a.serverid, c.ip_address server_ip, c.port, c.secure, c.hash server_hash')
             ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active'])
             ->where('a.id', '>', $cursor)
             ->where(function ($q) { $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null'); })

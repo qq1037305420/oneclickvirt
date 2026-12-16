@@ -24,6 +24,28 @@ namespace GuzzleHttp {
     }
 }
 
+namespace think {
+    final class Db {
+        public static $hashById = [];
+        public static $lastRead = [];
+        public static function name($table) {
+            return new class($table) {
+                private $table;
+                private $filters = [];
+                public function __construct($table) { $this->table = $table; }
+                public function where($field, $value) {
+                    $this->filters[$field] = $value;
+                    return $this;
+                }
+                public function value($field) {
+                    Db::$lastRead = [$this->table, $this->filters, $field];
+                    return Db::$hashById[$this->filters['id']] ?? null;
+                }
+            };
+        }
+    }
+}
+
 namespace {
     use GuzzleHttp\Client;
     require dirname(__DIR__, 3) . '/oneclickvirt.php';
@@ -41,12 +63,7 @@ namespace {
         'nat_limit', 'udp_enabled', 'traffic',
     ], 'configuration slots moved');
     $raw = str_repeat('a', 64); // synthetic test credential
-    $file = tempnam(sys_get_temp_dir(), 'mofang-credentials-');
-    register_shutdown_function(function () use ($file) { @unlink($file); });
-    define('ONECLICKVIRT_MOFANG_CREDENTIALS_FILE', $file);
-    $config = json_encode(['3' => ['token' => $raw, 'origin' => 'https://panel.example.test']]);
-    file_put_contents($file, $config);
-    chmod($file, 0600);
+    $params['server_hash'] = $raw;
     Client::$responses = [['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]]];
     check(oneclickvirt_CreateAccount($params)['status'] === 'success', 'async acceptance');
     check(count(Client::$requests) === 1, 'must not request a login token');
@@ -83,23 +100,24 @@ namespace {
     Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
     check(oneclickvirt_TestLink($params)['data']['server_status'] === 1, 'scoped credential ping failed');
     $before = count(Client::$requests);
-    check(oneclickvirt_TestLink(array_replace($params, ['server_ip' => 'other.example.test']))['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'wrong origin received the credential');
-    check(oneclickvirt_TestLink(array_replace($params, ['serverid' => 4]))['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'another server received the credential');
-    chmod($file, 0644);
-    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'world-readable credentials were accepted');
-    chmod($file, 0600);
-    $_SERVER['DOCUMENT_ROOT'] = dirname($file);
-    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'a file under the site root was accepted');
-    unset($_SERVER['DOCUMENT_ROOT']);
-    file_put_contents($file, '{invalid json');
-    check(oneclickvirt_TestLink($params)['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'malformed credential configuration was accepted');
-    unlink($file);
-    check(oneclickvirt_TestLink(array_replace($params, ['server_password' => 'must-not-fallback']))['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'missing secret fell back to password login');
+    $unprefixed = $params;
+    unset($unprefixed['server_hash']);
+    $unprefixed['hash'] = $raw;
+    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
+    check(oneclickvirt_TestLink($unprefixed)['data']['server_status'] === 1, 'server form hash not supported');
+
+    $stored = $params;
+    unset($stored['server_hash']);
+    \think\Db::$hashById[3] = $raw;
+    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
+    check(oneclickvirt_TestLink($stored)['data']['server_status'] === 1, 'saved server hash not supported');
+    check(\think\Db::$lastRead === ['servers', ['id' => 3, 'type' => 'oneclickvirt'], 'hash'],
+        'fallback must read only the selected Mofang OneClickVirt server hash');
+
+    $before = count(Client::$requests);
+    check(oneclickvirt_TestLink(array_replace($stored, ['serverid' => 4, 'server_password' => $raw]))['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'must not read another server or fall back to password');
+    check(oneclickvirt_TestLink(array_replace($params, ['server_hash' => substr($raw, 0, 32)]))['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'truncated hash field was accepted');
     echo "Mofang module tests passed\n";
 }

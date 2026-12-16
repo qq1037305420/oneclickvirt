@@ -16,9 +16,9 @@
    ```
 
    沿用魔方自带的 ThinkPHP、Guzzle 和加密函数。测试文件不用复制。
-2. 在魔方中填入浏览器也能打开的 **OneClickVirt HTTPS 域名和端口**，
-   先保存服务器记录，再按下文为该记录设置专用 Token。TLS 校验不可关闭。
-   HTTPS 反代需保留公开 Host/scheme 并支持 WebSocket Upgrade。
+2. 在魔方的服务器配置中填写浏览器也能打开的 **OneClickVirt HTTPS 域名和端口**，
+   在同一表单的 **Hash** 字段填入专用 Token，然后点「测试连接」。
+   TLS 校验不可关闭。HTTPS 反代需保留公开 Host/scheme 并支持 WebSocket Upgrade。
 3. 商品按原有顺序配置节点、镜像、规格、网络和流量。设置非零流量前先确认
    节点开启流量控制，pmacct 正常采集。想沿用旧“自然月双向原始流量”口径，
    节点设为双向、倍率 1、每月 1 日重置；需要超额停机时设为 `stop`。
@@ -33,28 +33,12 @@
    例如 JSON `{"name":"mofang","providerId":12,"expireDays":30}`。
    每枚 Token 只绑定一个 OneClickVirt 节点。多节点则创建不同的魔方服务器记录，
    每条记录配对应的 Token。只在创建时显示完整值。
-2. 在**魔方服务器**上创建 `/etc/oneclickvirt/mofang-credentials.json`，
-   按魔方服务器记录 ID 配置。例如记录 ID 是 **3**：
-
-   ```json
-   {
-     "3": {
-       "origin": "https://panel.example.com",
-       "token": "在这里填签发时返回的完整 Token"
-     }
-   }
-   ```
-
-   非 443 端口要写在 `origin` 中。文件必须在网站根目录外，只给 PHP-FPM
-   和运行 cron 的服务账号读取权限（例如 `0600`，或 `0640` 加专用读组）。
-   无法使用默认路径时，可以在魔方的**服务端 PHP 启动代码**里定义
-   `ONECLICKVIRT_MOFANG_CREDENTIALS_FILE` 为另一个受保护文件的绝对路径。
-   模块不读取环境变量，不使用魔方的密码字段，也不接受从前端传入的 Token。
-   OneClickVirt 存的是 SHA-256 哈希，魔方发请求用原始 Token，不发送数据库哈希。
-3. 用「测试连接」校验。如果魔方先测试后保存记录，先创建记录、取得 ID、配好文件
-   后再测。换钥时用同一 OneClickVirt 管理员、同一节点签发新 Token，
-   用同权限的新文件原子替换旧文件，验证连通后撤销旧 Token。不要将真实 Token
-   提交到仓库或粘贴到控制台链接。
+2. 在对应魔方服务器记录的 **Hash**（`servers.hash`）字段填写签发时返回的
+   **完整 64 字符原始 Token**，不是 OneClickVirt 数据库里的 SHA-256 哈希。
+   密码字段留空；模块不使用账号密码登录，也不需要环境变量或额外配置文件。
+   定时任务同样读取该服务器记录的 Hash。不要把 Token 粘贴到控制台链接或日志。
+3. 用「测试连接」校验。换钥时用同一 OneClickVirt 管理员、同一节点签发新 Token，
+   更新魔方 Hash 并验证连通后再撤销旧 Token。
 
 ## 管理边界
 
