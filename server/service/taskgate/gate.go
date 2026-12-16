@@ -44,7 +44,7 @@ func readConfigFromDB(db *gorm.DB) (enabled bool, message string, updatedAt *tim
 	}
 
 	var enabledConfig adminModel.SystemConfig
-	if err = db.Where("category = ? AND `key` = ?", configCategory, enabledKey).First(&enabledConfig).Error; err != nil {
+	if err = db.Where(map[string]any{"category": configCategory, "key": enabledKey}).First(&enabledConfig).Error; err != nil {
 		if err == gorm.ErrRecordNotFound || isMissingConfigStorage(err) {
 			err = nil
 		} else {
@@ -57,7 +57,7 @@ func readConfigFromDB(db *gorm.DB) (enabled bool, message string, updatedAt *tim
 	}
 
 	var messageConfig adminModel.SystemConfig
-	if err = db.Where("category = ? AND `key` = ?", configCategory, messageKey).First(&messageConfig).Error; err != nil {
+	if err = db.Where(map[string]any{"category": configCategory, "key": messageKey}).First(&messageConfig).Error; err != nil {
 		if err == gorm.ErrRecordNotFound || isMissingConfigStorage(err) {
 			err = nil
 		} else {
@@ -244,7 +244,7 @@ func SetEnabled(enabled bool, message string) (*adminModel.TaskPoolStatusRespons
 
 func upsertConfig(tx *gorm.DB, key string, value string, description string) error {
 	var cfg adminModel.SystemConfig
-	return tx.Where("category = ? AND `key` = ?", configCategory, key).
+	return tx.Where(map[string]any{"category": configCategory, "key": key}).
 		Assign(adminModel.SystemConfig{
 			Value:       value,
 			Description: description,

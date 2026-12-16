@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"oneclickvirt/utils/dbcompat"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -150,10 +152,9 @@ func (bp *BaseProvider) AllocatePort(ctx context.Context, providerID uint, prefe
 // isPortAvailableInTx 在已有事务中检查端口是否可用（使用 LOCK IN SHARE MODE 防止幻读）
 func (bp *BaseProvider) isPortAvailableInTx(tx *gorm.DB, providerID uint, port int) bool {
 	var count int64
-	result := tx.Model(&provider.Port{}).
-		Clauses(clause.Locking{Strength: "SHARE"}).
+	result := dbcompat.ShareLockedAggregate(tx.Model(&provider.Port{}).
 		Where("provider_id = ? AND host_port <= ?", providerID, port).
-		Where("CASE WHEN host_port_end > 0 THEN host_port_end WHEN port_count > 1 THEN host_port + port_count - 1 ELSE host_port END >= ?", port).
+		Where("CASE WHEN host_port_end > 0 THEN host_port_end WHEN port_count > 1 THEN host_port + port_count - 1 ELSE host_port END >= ?", port), "id").
 		Count(&count)
 	return result.Error == nil && count == 0
 }

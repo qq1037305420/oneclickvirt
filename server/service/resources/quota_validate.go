@@ -14,6 +14,8 @@ import (
 	"oneclickvirt/model/user"
 	"oneclickvirt/service/userquota"
 
+	"oneclickvirt/utils/dbcompat"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -226,10 +228,9 @@ func (s *QuotaService) getCurrentResourceUsageWithPending(tx *gorm.DB, userID ui
 
 	// 稳定状态：running、stopped、error
 	var stableUsage quotaUsageAggregate
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&provider.Instance{}).
+	err := dbcompat.ShareLockedAggregate(tx.Model(&provider.Instance{}).
+		Where("user_id = ? AND deleted_at IS NULL AND status IN (?)", userID, stableStatuses), "cpu", "memory", "disk", "bandwidth").
 		Select("COUNT(*) AS count, COALESCE(SUM(cpu), 0) AS cpu, COALESCE(SUM(memory), 0) AS memory, COALESCE(SUM(disk), 0) AS disk, COALESCE(SUM(bandwidth), 0) AS bandwidth").
-		Where("user_id = ? AND deleted_at IS NULL AND status IN (?)", userID, stableStatuses).
 		Scan(&stableUsage).Error
 	if err != nil {
 		return 0, ResourceUsage{}, ResourceUsage{}, err
@@ -237,10 +238,9 @@ func (s *QuotaService) getCurrentResourceUsageWithPending(tx *gorm.DB, userID ui
 
 	// 待确认状态：creating、resetting
 	var pendingUsage quotaUsageAggregate
-	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&provider.Instance{}).
+	err = dbcompat.ShareLockedAggregate(tx.Model(&provider.Instance{}).
+		Where("user_id = ? AND deleted_at IS NULL AND status IN (?)", userID, transitionalStatuses), "cpu", "memory", "disk", "bandwidth").
 		Select("COUNT(*) AS count, COALESCE(SUM(cpu), 0) AS cpu, COALESCE(SUM(memory), 0) AS memory, COALESCE(SUM(disk), 0) AS disk, COALESCE(SUM(bandwidth), 0) AS bandwidth").
-		Where("user_id = ? AND deleted_at IS NULL AND status IN (?)", userID, transitionalStatuses).
 		Scan(&pendingUsage).Error
 	if err != nil {
 		return 0, ResourceUsage{}, ResourceUsage{}, err
@@ -248,10 +248,9 @@ func (s *QuotaService) getCurrentResourceUsageWithPending(tx *gorm.DB, userID ui
 
 	// 活跃预留也会在稍后生成实例，必须计入待确认配额，避免并发超配。
 	var reservationUsage quotaUsageAggregate
-	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&resource.ResourceReservation{}).
+	err = dbcompat.ShareLockedAggregate(tx.Model(&resource.ResourceReservation{}).
+		Where("user_id = ? AND expires_at > ?", userID, time.Now()), "cpu", "memory", "disk", "bandwidth").
 		Select("COUNT(*) AS count, COALESCE(SUM(cpu), 0) AS cpu, COALESCE(SUM(memory), 0) AS memory, COALESCE(SUM(disk), 0) AS disk, COALESCE(SUM(bandwidth), 0) AS bandwidth").
-		Where("user_id = ? AND expires_at > ?", userID, time.Now()).
 		Scan(&reservationUsage).Error
 	if err != nil {
 		return 0, ResourceUsage{}, ResourceUsage{}, err
@@ -282,10 +281,9 @@ func (s *QuotaService) getCurrentProviderInstanceCount(tx *gorm.DB, userID uint,
 	var count int64
 
 	// 使用 FOR SHARE 共享锁，防止幻读。创建中/重置中实例和活跃预留都要计入。
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&provider.Instance{}).
+	err := dbcompat.ShareLockedAggregate(tx.Model(&provider.Instance{}).
 		Where("user_id = ? AND provider_id = ? AND deleted_at IS NULL AND status NOT IN (?)",
-			userID, providerID, constant.GetTerminalStatuses()).
+			userID, providerID, constant.GetTerminalStatuses()), "id").
 		Count(&count).Error
 
 	if err != nil {
@@ -293,9 +291,8 @@ func (s *QuotaService) getCurrentProviderInstanceCount(tx *gorm.DB, userID uint,
 	}
 
 	var reservedCount int64
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&resource.ResourceReservation{}).
-		Where("user_id = ? AND provider_id = ? AND expires_at > ?", userID, providerID, time.Now()).
+	if err := dbcompat.ShareLockedAggregate(tx.Model(&resource.ResourceReservation{}).
+		Where("user_id = ? AND provider_id = ? AND expires_at > ?", userID, providerID, time.Now()), "id").
 		Count(&reservedCount).Error; err != nil {
 		return 0, err
 	}

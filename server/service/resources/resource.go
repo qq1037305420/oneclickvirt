@@ -14,6 +14,8 @@ import (
 	"oneclickvirt/utils"
 
 	"go.uber.org/zap"
+	"oneclickvirt/utils/dbcompat"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -213,10 +215,9 @@ type providerReservationAggregate struct {
 
 func (s *ResourceService) applyActiveReservationsInTx(tx *gorm.DB, provider *providerModel.Provider) error {
 	var aggregates []providerReservationAggregate
-	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Model(&resource.ResourceReservation{}).
+	if err := dbcompat.ShareLockedAggregate(tx.Model(&resource.ResourceReservation{}).
+		Where("provider_id = ? AND expires_at > ?", provider.ID, time.Now()), "instance_type", "cpu", "memory", "disk").
 		Select("instance_type, COUNT(*) AS count, COALESCE(SUM(cpu), 0) AS cpu, COALESCE(SUM(memory), 0) AS memory, COALESCE(SUM(disk), 0) AS disk").
-		Where("provider_id = ? AND expires_at > ?", provider.ID, time.Now()).
 		Group("instance_type").
 		Scan(&aggregates).Error; err != nil {
 		return fmt.Errorf("统计Provider预留资源失败: %w", err)
