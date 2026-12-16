@@ -5,6 +5,7 @@ import i18n from '@/i18n'
 import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
 import { recoverDynamicImport } from '@/utils/dynamicImportRecovery'
+import { adminConsoleInstanceId } from '@/utils/adminConsoleLink'
 
 NProgress.configure({ showSpinner: false })
 
@@ -61,7 +62,11 @@ export function setupRouterGuards(router) {
     NProgress.start()
     
     const userStore = useUserStore()
-    const isPublicShareRoute = to.path.startsWith('/share/instances/') || to.name === 'ProvisionConsole'
+    const isPublicShareRoute = to.path.startsWith('/share/instances/')
+    const consoleId = to.name === 'AdminInstances' ? adminConsoleInstanceId(to.query.consoleInstanceId) : ''
+    const loginTarget = consoleId
+      ? { name: 'AdminLogin', query: { consoleInstanceId: consoleId } }
+      : '/home'
     
     // 检查URL参数中是否有OAuth2 token（避免跨域localStorage隔离问题）
     const urlParams = new URLSearchParams(window.location.search)
@@ -177,7 +182,7 @@ export function setupRouterGuards(router) {
     
     if (to.meta.requiresAuth || !whiteList.includes(to.path)) {
       if (!token) {
-        next('/home')
+        next(loginTarget)
         return
       }
       
@@ -188,7 +193,7 @@ export function setupRouterGuards(router) {
         } catch (error) {
           console.error('获取用户信息失败:', error)
           userStore.logout()
-          next('/home')
+          next(loginTarget)
           return
         }
       } else {
@@ -200,13 +205,13 @@ export function setupRouterGuards(router) {
           try {
             const isValid = await userStore.checkUserStatus()
             if (!isValid) {
-              next('/home')
+              next(loginTarget)
               return
             }
           } catch (error) {
             console.error('用户状态验证失败:', error)
             userStore.logout()
-            next('/home')
+            next(loginTarget)
             return
           }
         }

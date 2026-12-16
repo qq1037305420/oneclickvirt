@@ -58,11 +58,16 @@ namespace {
         'status' => 'succeeded', 'provisionId' => 'billing-item', 'instanceId' => 42,
         'instance' => ['id' => 42, 'status' => 'running'],
     ]];
-    Client::$responses = [$live, ['code' => 200, 'data' => ['url' => '/#/provision-console/42/safe.test.ticket']]];
+    Client::$responses = [$live];
+    $before = count(Client::$requests);
     $console = oneclickvirt_Vnc($params);
-    check($console['url'] === 'https://panel.example.test:443/#/provision-console/42/safe.test.ticket' && $console['pass'] === '', 'not a panel console link');
-    Client::$responses = [$live, ['code' => 200, 'data' => ['url' => 'https://other.example.test/']]];
-    check(oneclickvirt_Vnc($params)['status'] === 'error', 'unexpected redirect accepted');
+    check($console['url'] === 'https://panel.example.test:443/#/admin/instances?consoleInstanceId=42'
+        && $console['pass'] === '' && count(Client::$requests) === $before + 1,
+        'console link must use local admin login and never request or return a ticket');
+    $before = count(Client::$requests);
+    $insecure = array_replace($params, ['secure' => false]);
+    check(oneclickvirt_Vnc($insecure)['status'] === 'error' && count(Client::$requests) === $before,
+        'must reject plain HTTP before sending admin credentials');
     Client::$responses = [$live, ['code' => 200, 'data' => ['limited' => false, 'overQuota' => true]]];
     check(oneclickvirt_On($params)['status'] === 'error', 'start bypasses quota');
     Client::$responses = [$live, ['code' => 200]];

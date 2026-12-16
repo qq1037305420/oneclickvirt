@@ -19,10 +19,7 @@ func TestProvisionAddsOnlyItsOwnRouteFamily(t *testing.T) {
 		"GET /api/v1/provisions/by-external-ref",
 		"GET /api/v1/provisions/:provisionId/traffic",
 		"PUT /api/v1/provisions/:provisionId/traffic",
-		"POST /api/v1/provisions/:provisionId/console",
 		"POST /api/v1/provisions/:provisionId/stop",
-		"POST /api/v1/public/provision-console/:instanceId/session",
-		"GET /api/v1/public/provision-console/:instanceId/ws",
 		"POST /api/v1/admin/instances",
 		"GET /api/v1/admin/tasks/:taskId",
 		"GET /api/v1/admin/instances/:id",
@@ -31,4 +28,14 @@ func TestProvisionAddsOnlyItsOwnRouteFamily(t *testing.T) {
 			t.Errorf("missing route %s", key)
 		}
 	}
+	for _, blocked := range []string{
+		"POST /api/v1/provisions/:provisionId/console",
+		"POST /api/v1/public/provision-console/:instanceId/session",
+		"GET /api/v1/public/provision-console/:instanceId/ws",
+	} {
+		if found[blocked] {
+			t.Errorf("must not expose the retired route: %s", blocked)
+		}
+	}
+
 }

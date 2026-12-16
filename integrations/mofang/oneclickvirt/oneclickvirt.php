@@ -44,11 +44,14 @@ function oneclickvirt_origin($params)
         throw new InvalidArgumentException('请填写 OneClickVirt 面板的域名或 IP，不含路径。');
     }
     $secure = in_array($params['secure'] ?? false, [true, 1, '1', 'on', 'yes', 'true'], true);
-    $port = (int) ($params['port'] ?? 0) ?: ($secure ? 443 : 80);
+    if (!$secure) {
+        throw new InvalidArgumentException('管理员 API 必须使用 HTTPS。');
+    }
+    $port = (int) ($params['port'] ?? 0) ?: 443;
     if ($port < 1 || $port > 65535) {
         throw new InvalidArgumentException('无效的面板端口。');
     }
-    return ($secure ? 'https' : 'http') . '://' . ($ipv6 ? '[' . $host . ']' : $host) . ':' . $port;
+    return 'https://' . ($ipv6 ? '[' . $host . ']' : $host) . ':' . $port;
 }
 
 function oneclickvirt_request($params, $method, $path, $options = [])
@@ -83,6 +86,8 @@ function oneclickvirt_request($params, $method, $path, $options = [])
             }
             return is_array($data) ? $data : ['code' => 502, 'msg' => 'OneClickVirt 返回了无效响应。'];
         }
+    } catch (InvalidArgumentException $e) {
+        return ['code' => 400, 'msg' => 'OneClickVirt 地址无效或没有启用 HTTPS。'];
     } catch (\Exception $e) {
         // 不输出 Guzzle 请求、应答、密码或控制台票据。
         return ['code' => 503, 'msg' => '无法连接 OneClickVirt，请检查地址、证书和网络。'];
@@ -345,14 +350,11 @@ function oneclickvirt_Vnc($params)
     if (!oneclickvirt_live($res)) {
         return oneclickvirt_reply(false, '实例尚未就绪。');
     }
-    $ticket = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $res['data']['provisionId'] . '/console');
-    $url = $ticket['data']['url'] ?? '';
-    if (!oneclickvirt_ok($ticket) || !preg_match('~^/#/provision-console/[1-9][0-9]*/[a-zA-Z0-9_.-]+$~D', $url)) {
-        return oneclickvirt_reply(false, $ticket['msg'] ?? '无法创建控制台链接。');
-    }
-    // 魔方直接打开 OneClickVirt 页面；不嵌套魔方 noVNC，也不返回 SSH 密码。
-    return ['status' => 'success', 'msg' => '打开 OneClickVirt 控制台',
-        'url' => oneclickvirt_origin($params) . $url, 'pass' => ''];
+    $id = (int) $res['data']['instanceId'];
+    // This is a navigation hint only. The API identity never becomes a
+    // browser session, and the panel still checks the operator's own account.
+    return ['status' => 'success', 'msg' => '请使用自己的 OneClickVirt 管理员账号打开控制台',
+        'url' => oneclickvirt_origin($params) . '/#/admin/instances?consoleInstanceId=' . $id, 'pass' => ''];
 }
 
 function oneclickvirt_AdminButton($params) { return ['Sync' => '同步状态']; }

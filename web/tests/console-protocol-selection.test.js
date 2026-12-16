@@ -94,7 +94,7 @@ test('console clients select their endpoint scope without changing Web SSH', () 
 	assert.doesNotMatch(consoleApi, /sessionStorage\.getItem\('token'\)/)
 	assert.doesNotMatch(consoleApi, /token=\$\{encodeURIComponent/)
   assert.match(component, /scope: \{ type: String, default: 'user' \}/)
-  assert.match(terminal, /props\.scope !== 'share' && props\.scope !== 'provision' && !token/)
+  assert.match(terminal, /props\.scope !== 'share' && !token/)
 
   const sshSection = overviewCard.match(/<!-- Web SSH按钮 -->[\s\S]*?<\/el-button>/)
   assert.ok(sshSection, 'Web SSH section should remain present')

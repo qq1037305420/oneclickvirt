@@ -280,7 +280,7 @@ function initTerminal() {
 
 function connect() {
   const token = sessionStorage.getItem('token') || ''
-  if (props.scope !== 'share' && props.scope !== 'provision' && !token) {
+  if (props.scope !== 'share' && !token) {
     terminal?.writeln(`\x1b[31m${t('user.instanceDetail.consoleTerminalAuthMissing')}\x1b[0m`)
     return
   }

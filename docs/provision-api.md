@@ -114,21 +114,16 @@ reconciliation unavailable; it never releases the idempotency key.
 
 ## Console
 
-`POST /api/v1/provisions/{provisionId}/console` returns
-`data.url` (relative to the OneClickVirt panel) and `data.expiresAt`.
-Open the link as a standalone page on the **same** HTTPS origin as the API.
-The two-minute ticket can connect only to the specified instance, and cannot
-call admin, instance sharing, file transfer, or other management APIs. After
-ticket exchange the WebSocket uses an HttpOnly cookie; the ticket is not in
-the socket URL. Expiration applies to new connections, not an already open
-console. Open a new link from billing if you need to reconnect after expiry.
+Provision does not issue console tickets or expose a public console endpoint.
+Mofang links to the existing OneClickVirt admin panel with only the numeric
+instance ID as a navigation hint. The operator logs into OneClickVirt with
+their own admin account. The existing admin console and provider ownership
+checks still apply; a billing service account never becomes a browser session.
 
-The page offers VNC or an available serial/container terminal using the
-existing provider console runtime; it does not start a VNC server or expose
-a node port. If the node only exposes SPICE or its VNC target is down, check
-the admin panel's console. The external reverse proxy must forward the WebSocket
-upgrade and preserve the public Host and scheme. No cross-origin VNC allowlist
-entry or noVNC wrapper in billing is needed.
+The panel and its VNC/terminal WebSocket use the same HTTPS origin. Forward
+the WebSocket upgrade and preserve the public host and scheme in the reverse
+proxy. No billing-origin allowlist or embedded noVNC is needed. The Mofang
+link is for operators, not a single-sign-on link for customers.
 
 ## PHP module
 

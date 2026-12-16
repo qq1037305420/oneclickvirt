@@ -3,7 +3,9 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,6 +46,7 @@ func TestConsoleSessionCookieRequestIsStrictlyScoped(t *testing.T) {
 }
 
 func TestIssueConsoleSessionCookieUsesAdminConsolePath(t *testing.T) {
+	t.Setenv("JWT_SIGNING_KEY", "console-test-key")
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -57,6 +60,9 @@ func TestIssueConsoleSessionCookieUsesAdminConsolePath(t *testing.T) {
 	}
 	if cookies[0].Path != "/api/v1/admin/instances/77/console" {
 		t.Fatalf("cookie path = %q", cookies[0].Path)
+	}
+	if strings.Contains(cookies[0].Value, "test-token") {
+		t.Fatal("browser received plain admin bearer")
 	}
 	if !cookies[0].HttpOnly {
 		t.Fatal("console cookie must be HttpOnly")
@@ -82,13 +88,19 @@ func TestConsoleSessionCookieSecureUsesFrontendURLFallback(t *testing.T) {
 }
 
 func TestRequestAuthTokenUsesScopedConsoleCookieOnlyForConsoleResources(t *testing.T) {
+	t.Setenv("JWT_SIGNING_KEY", "console-test-key")
+	scope := "/api/v1/user/instances/42/console"
+	sealed, err := sealConsoleSession(scope, "console-token", time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{
 		"/api/v1/user/instances/42/console/spice/spice_auto.html",
 		"/api/v1/user/instances/42/console/ws",
 		"/api/v1/user/instances/42/console/terminal/ws",
 	} {
 		c := newConsoleSessionContext(http.MethodGet, path)
-		c.Request.AddCookie(&http.Cookie{Name: ConsoleSessionCookieName, Value: "console-token"})
+		c.Request.AddCookie(&http.Cookie{Name: ConsoleSessionCookieName, Value: sealed})
 		if got := requestAuthToken(c); got != "" {
 			t.Fatalf("requestAuthToken(%q) = %q, want empty before cookie fallback", path, got)
 		}
@@ -98,8 +110,35 @@ func TestRequestAuthTokenUsesScopedConsoleCookieOnlyForConsoleResources(t *testi
 	}
 
 	other := newConsoleSessionContext(http.MethodGet, "/api/v1/user/instances/42/ports")
-	other.Request.AddCookie(&http.Cookie{Name: ConsoleSessionCookieName, Value: "console-token"})
+	other.Request.AddCookie(&http.Cookie{Name: ConsoleSessionCookieName, Value: sealed})
 	if got := consoleSessionCookieToken(other); got != "" {
 		t.Fatalf("consoleSessionCookieToken() = %q, want empty for unrelated endpoint", got)
+	}
+}
+
+func TestConsoleCookieRejectsCrossScopeAndExpiredSession(t *testing.T) {
+	t.Setenv("JWT_SIGNING_KEY", "console-test-key")
+	scope := "/api/v1/admin/instances/42/console"
+	now := time.Unix(1700000000, 0)
+	value, err := sealConsoleSession(scope, "admin-bearer", now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path  string
+		Value string
+		at    time.Time
+		want  string
+	}{
+		{scope, value, now, "admin-bearer"},
+		{scope, value, now.Add(time.Second), ""},
+		{"/api/v1/admin/instances/43/console", value, now, ""},
+		{"/api/v1/user/instances/42/console", value, now, ""},
+		{scope, "admin-bearer", now, ""},
+		{scope, value + "!", now, ""},
+	} {
+		if got := openConsoleSession(tc.path, tc.Value, tc.at); got != tc.want {
+			t.Fatalf("unexpected scope or expiry result for %s", tc.path)
+		}
 	}
 }

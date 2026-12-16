@@ -76,12 +76,6 @@ const routes = [
     }
   },
   {
-    path: '/provision-console/:instanceId/:ticket?',
-    name: 'ProvisionConsole',
-    component: () => import('@/view/provision/console.vue'),
-    meta: { title: 'user.instanceDetail.consoleTitle', requiresAuth: false }
-  },
-  {
     path: '/share/instances/:token',
     name: 'SharedInstanceDetail',
     component: () => import('@/view/user/instances/detail.vue'),

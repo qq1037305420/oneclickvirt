@@ -718,6 +718,7 @@
 
     <VNCDialog
       v-if="consoleInstance"
+      :key="consoleInstance.id"
       v-model="consoleDialogVisible"
       :instance-id="consoleInstance.id"
       :instance-name="consoleInstance.name"
@@ -773,7 +774,9 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { adminConsoleInstanceId } from '@/utils/adminConsoleLink'
 import { 
   VideoPlay, 
   VideoPause, 
@@ -805,6 +808,16 @@ const {
   showTransferDialog, confirmTransfer, handleWindowResize,
   searchUsers, searchingUsers, userOptions, canOpenInstanceDetail, isInstanceBusy, createShareLink
 } = useInstanceManagement()
+
+const route = useRoute()
+watch(() => route.query.consoleInstanceId, (value) => {
+  const id = adminConsoleInstanceId(value)
+  if (!id) return
+  // The control dialog obtains capabilities only through the authenticated
+  // admin API, including its node ownership check. The ID grants nothing.
+  consoleInstance.value = { id, name: '' }
+  consoleDialogVisible.value = true
+}, { immediate: true })
 
 onMounted(() => {
   loadInstances()

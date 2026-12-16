@@ -126,7 +126,8 @@
 
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { adminConsoleInstanceId } from '@/utils/adminConsoleLink'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/pinia/modules/user'
 import { ElMessage } from 'element-plus'
@@ -141,6 +142,7 @@ import { useSiteStore } from '@/pinia/modules/site'
 import AppFooter from '@/view/layout/components/AppFooter.vue'
 
 const router = useRouter()
+const route = useRoute()
 const userStore = useUserStore()
 const { t, locale } = useI18n()
 const { executeAsync, handleSubmit } = useErrorHandler()
@@ -203,7 +205,8 @@ const handleLogin = async () => {
 
       if (result.success) {
         // 管理员登录成功，默认跳转到管理员视图
-        router.push('/admin/dashboard')
+        const id = adminConsoleInstanceId(route.query.consoleInstanceId)
+        router.replace(id ? { name: 'AdminInstances', query: { consoleInstanceId: id } } : '/admin/dashboard')
       } else {
         if (captchaEnabled.value) {
           refreshCaptcha() // 登录失败刷新验证码
