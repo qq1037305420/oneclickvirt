@@ -101,7 +101,7 @@ func (s *ThreeTierLimitService) CheckUserInstanceOperationLock(userID, instanceI
 	err := global.APP_DB.Table("instances").
 		Select(`instances.traffic_limited AS instance_traffic_limited,
 			instances.traffic_limit_reason,
-			users.traffic_limited AS user_traffic_limited,
+			COALESCE(users.traffic_limited, false) AS user_traffic_limited,
 			providers.traffic_limited AS provider_traffic_limited`).
 		Joins("LEFT JOIN users ON users.id = instances.user_id").
 		Joins("LEFT JOIN providers ON providers.id = instances.provider_id").

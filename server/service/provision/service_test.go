@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"oneclickvirt/global"
+	"oneclickvirt/model/monitoring"
+	trafficService "oneclickvirt/service/traffic"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,7 +47,9 @@ func fixture(t *testing.T) (*Service, Input, Actor, *atomic.Int32) {
 		id integer primary key, provider_id integer, name text, status text,
 		public_ip text, private_ip text, public_ipv6 text, ssh_host text,
 		ssh_port integer, username text, password text, is_manual_expiry boolean,
-		expires_at datetime, deleted_at datetime
+		expires_at datetime, deleted_at datetime, updated_at datetime,
+		max_traffic integer DEFAULT 0, desired_state text, traffic_stopped boolean DEFAULT false,
+		traffic_stopped_at datetime, traffic_limited boolean DEFAULT false, traffic_limit_reason text DEFAULT ''
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -233,5 +238,84 @@ func TestStatusReturnsOnlyFinalRedactedResult(t *testing.T) {
 	got, err = s.Get(ctx, actor, req.ProvisionID)
 	if err != nil || got.Status != "unknown" || got.Error == nil || got.Error.Code != "TASK_UNAVAILABLE" {
 		t.Fatalf("missing task must not become a failed or new order: %#v, %v", got, err)
+	}
+}
+
+func TestInstanceTrafficUsesProviderCycleWithoutUser(t *testing.T) {
+	ctx := context.Background()
+	s, in, actor, _ := fixture(t)
+	oldDB := global.APP_DB
+	global.APP_DB = s.db
+	t.Cleanup(func() { global.APP_DB = oldDB })
+	in.TrafficLimitMB = 4
+	if _, _, err := s.Submit(ctx, actor, in, ""); !errors.Is(err, ErrMeteringDisabled) {
+		t.Fatalf("nonzero quota on a disabled node: %v", err)
+	}
+	day := 10
+	if err := s.db.Model(&providerModel.Provider{}).Where("id = ?", in.ProviderID).Updates(map[string]any{
+		"enable_traffic_control": true, "traffic_count_mode": "out", "traffic_multiplier": 2, "traffic_reset_day": day,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, created, err := s.Submit(ctx, actor, in, "")
+	if err != nil || !created {
+		t.Fatalf("submit: %v %v", created, err)
+	}
+	if _, err = s.GetTraffic(ctx, actor, result.ProvisionID); !errors.Is(err, ErrInstanceNotReady) {
+		t.Fatal(err)
+	}
+	var task adminModel.Task
+	if err := s.db.Take(&task, result.TaskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var args adminModel.CreateInstanceTaskRequest
+	if err := json.Unmarshal([]byte(task.TaskData), &args); err != nil || args.ProvisionTrafficLimitMB != 4 {
+		t.Fatalf("quota missing from worker payload: %#v %v", args, err)
+	}
+	if err := s.db.Exec("INSERT INTO instances (id, provider_id, name, status, max_traffic, traffic_stopped) VALUES (42, ?, 'dev-841', 'stopped', ?, ?)",
+		in.ProviderID, args.ProvisionTrafficLimitMB, true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Model(&task).Updates(map[string]any{"instance_id": 42, "status": "completed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.AutoMigrate(&monitoring.PmacctTrafficRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	start, end := trafficService.CurrentTrafficWindow(&day, time.Now())
+	for i, item := range []struct {
+		at time.Time
+		tx int64
+	}{{start.Add(-time.Second), 7 << 20}, {start.Add(time.Second), 10 << 20}} {
+		row := monitoring.PmacctTrafficRecord{InstanceID: 42, ProviderID: in.ProviderID, UserID: 0,
+			Timestamp: item.at, RxBytes: int64(i) * 100 << 20, TxBytes: item.tx, ProviderType: "docker"}
+		if err := s.db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := s.GetTraffic(ctx, actor, result.ProvisionID)
+	if err != nil || stats.LimitMB != 4 || stats.UsedMB == nil || *stats.UsedMB != 6 ||
+		!stats.OverQuota || stats.RemainingMB == nil || *stats.RemainingMB != 0 || !stats.ResetsAt.Equal(end) {
+		t.Fatalf("wrong cycle/usage: %#v %v", stats, err)
+	}
+	if err := s.SetTrafficLimit(ctx, Actor{OperatorID: 99}, result.ProvisionID, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := s.SetTrafficLimit(ctx, actor, result.ProvisionID, 0); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = s.GetTraffic(ctx, actor, result.ProvisionID)
+	if err != nil || stats.LimitMB != 0 || stats.RemainingMB != nil || stats.OverQuota {
+		t.Fatalf("expected unlimited: %#v %v", stats, err)
+	}
+	if ok, err := s.KeepStopped(ctx, actor, result.ProvisionID); !ok || err != nil {
+		t.Fatalf("keep stopped: %v %v", ok, err)
+	}
+	var vm providerModel.Instance
+	if err := s.db.Select("id", "status", "desired_state", "traffic_stopped").Take(&vm, 42).Error; err != nil {
+		t.Fatal(err)
+	}
+	if vm.TrafficStopped || vm.DesiredState != providerModel.InstanceDesiredStateStopped {
+		t.Fatalf("would auto resume: %#v", vm)
 	}
 }

@@ -366,8 +366,6 @@ func (s *ThreeTierLimitService) limitInstanceWithAction(instance provider.Instan
 	updates := map[string]interface{}{
 		"traffic_limited":      true,
 		"traffic_limit_reason": reason,
-		"traffic_stopped":      false,
-		"traffic_stopped_at":   nil,
 	}
 	shouldCreateStopTask := instance.Status == "running"
 	if shouldCreateStopTask {

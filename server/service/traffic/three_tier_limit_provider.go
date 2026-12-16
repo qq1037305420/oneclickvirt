@@ -286,8 +286,6 @@ func (s *ThreeTierLimitService) limitProviderInstances(p provider.Provider, mess
 	updates := map[string]interface{}{
 		"traffic_limited":      true,
 		"traffic_limit_reason": "provider",
-		"traffic_stopped":      false,
-		"traffic_stopped_at":   nil,
 	}
 
 	var affected int64

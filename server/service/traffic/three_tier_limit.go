@@ -165,7 +165,7 @@ func (s *ThreeTierLimitService) batchCreateStartTasks(instances []provider.Insta
 			return err
 		}
 		result := tx.Model(&provider.Instance{}).
-			Where("id IN ? AND status = ? AND traffic_stopped = ?", instanceIDs, "stopped", true).
+			Where("id IN ? AND status = ? AND traffic_stopped = ? AND traffic_limited = ?", instanceIDs, "stopped", true, false).
 			Updates(map[string]interface{}{
 				"status":             "starting",
 				"traffic_stopped":    false,

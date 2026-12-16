@@ -144,6 +144,10 @@ func (s *Service) prepareInstanceCreation(ctx context.Context, task *adminModel.
 		if manualExpiry {
 			expiredAt = taskReq.ProvisionExpiresAt
 		}
+		var maxTraffic int64
+		if directCreate && task.UserID == 0 {
+			maxTraffic = taskReq.ProvisionTrafficLimitMB
+		}
 		gpuEnabled := provider.GpuEnabled && taskReq.GpuEnabled && utils.SupportsContainerGPUProvider(provider.Type, instanceType)
 		gpuDeviceIDs := ""
 		if gpuEnabled {
@@ -188,7 +192,7 @@ func (s *Service) prepareInstanceCreation(ctx context.Context, task *adminModel.
 			NetworkType:          networkType, // 保存本实例选择的类型，节点默认值变化不会改写该快照
 			ExpiresAt:            expiredAt,
 			IsManualExpiry:       manualExpiry,
-			MaxTraffic:           0,            // 默认为0，表示继承用户等级限制，不单独限制实例
+			MaxTraffic:           maxTraffic,
 			TrafficLimited:       false,        // 显式设置为false，确保不会因流量误判为超限
 			TrafficLimitReason:   "",           // 初始无限制原因
 			GpuEnabled:           gpuEnabled,   // GPU直通配置

@@ -2,8 +2,9 @@
 
 This module is additive. Existing login, admin instance, task, console, and
 instance-operation APIs keep their routes and response formats. Provision
-covers instance creation and reconciliation; it does not replace stop, start,
-delete, port mapping, traffic accounting, or password management.
+adds instance creation and reconciliation, a per-instance traffic quota, and
+a scoped browser console. It reuses the existing task queue, traffic meter
+and console relay instead of introducing parallel implementations.
 
 Use HTTPS with certificate verification and an operator bearer token. A
 node-scoped administrator can provision only on nodes they own. The billing
@@ -29,6 +30,7 @@ Content-Type: application/json
   "memory": 1024,
   "disk": 10,
   "bandwidth": 100,
+  "trafficLimitMB": 102400,
   "instance_type": "container",
   "network_type": "nat_ipv4",
   "billingManaged": true
@@ -48,7 +50,7 @@ Content-Type: application/json
 - `billingManaged` defaults to true. At creation the instance gets a manual
   expiry ten years out, matching the billing module. With false it follows the
   node's normal expiry rules. The billing panel still owns renew/suspend/delete
-  policy and its own password; this API never accepts or returns passwords.
+  policy. The Provision API never accepts or returns passwords.
 
 A new request normally receives HTTP **202** and a `Location` header; an
 idempotent replay receives HTTP **200** with the current status. Both use body
@@ -89,23 +91,45 @@ normal old-task cleanup does not prune tasks linked to these billing
 records. Administrative deletion of a node or its data can still make
 reconciliation unavailable; it never releases the idempotency key.
 
-## Wiring the PHP billing module
+## Instance traffic
 
-Keep the existing `ConfigOptions()` order. No config slot or table column is
-required. The [PHP adapter example](examples/mofang-provision.php) wraps the
-existing transport and sync helpers without copying the older API calls.
+- Set optional `trafficLimitMB` at creation, or update it with
+  `PUT /api/v1/provisions/{provisionId}/traffic` and
+  `{"trafficLimitMB":102400}`. Units are MiB (100 GiB = 102400 MiB).
+  Zero or omission on POST means no instance quota. A nonzero quota
+  requires traffic control enabled on the node, and a working pmacct collector.
+- `GET /api/v1/provisions/{provisionId}/traffic` returns the configured limit,
+  metered usage, remaining quota, current cycle dates, and whether the
+  instance or its node is already restricted. `overQuota` compares the
+  current usage against the instance quota before the periodic enforcer
+  catches up. Disabled metering reports `usedMB: null`. An unlimited
+  instance has `remainingMB: null`.
+- The node's counting direction, multiplier, reset day and over-limit action
+  apply. For the old PHP module's counting behavior, select both directions,
+  a multiplier of 1, and reset day 1. Select `stop` if excess traffic should
+  cause a shutdown; a node-level traffic cap remains independent.
+- `POST /api/v1/provisions/{provisionId}/stop` reuses the normal stop task.
+  If traffic policy already stopped the instance, this call suppresses its
+  automatic restart. Use this for a manual stop or billing suspension.
 
-1. In `CreateAccount`, stop checking for a same-name instance. Build the same
-   existing create body and add the stable reference, e.g.
-   `$body['externalRef'] = "mofang:{$serverId}:{$hostId}";`. Submit that body to
-   `/api/v1/provisions` with the same string as `Idempotency-Key`. The billing
-   caller can keep its existing “task submitted” acknowledgment.
-2. In cron, include the server ID in the query, build the same reference, and
-   call the exact lookup instead of scanning an instances list. Use the
-   status table above. Only on failure/cancellation call the existing
-   failure notification; “not yet found” is not evidence of failure.
-3. On success write `dcimid` before calling the existing host sync routine.
-   The response uses the IP and expiry field spellings that routine expects.
-   A successful create task does not itself mean SSH is reachable; the
-   instance's runtime state is returned separately. Password authority remains
-   with the billing panel, and its existing password flow is unchanged.
+## Console
+
+`POST /api/v1/provisions/{provisionId}/console` returns
+`data.url` (relative to the OneClickVirt panel) and `data.expiresAt`.
+Open the link as a standalone page on the **same** HTTPS origin as the API.
+The two-minute ticket can connect only to the specified instance, and cannot
+call admin, instance sharing, file transfer, or other management APIs. After
+ticket exchange the WebSocket uses an HttpOnly cookie; the ticket is not in
+the socket URL. Expiration applies to new connections, not an already open
+console. Open a new link from billing if you need to reconnect after expiry.
+
+The page offers VNC or an available serial/container terminal using the
+existing provider console runtime; it does not start a VNC server or expose
+a node port. If the node only exposes SPICE or its VNC target is down, check
+the admin panel's console. The external reverse proxy must forward the WebSocket
+upgrade and preserve the public Host and scheme. No cross-origin VNC allowlist
+entry or noVNC wrapper in billing is needed.
+
+## PHP module
+
+See [Mofang installation and test instructions](../integrations/mofang/README.md).

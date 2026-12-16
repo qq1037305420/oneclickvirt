@@ -1,0 +1,387 @@
+<?php
+/** 魔方财务服务器模块。以 externalRef 查任务，不按名字扫描实例。 */
+use GuzzleHttp\Client;
+use think\Db;
+
+function oneclickvirt_MetaData()
+{
+    return ['DisplayName' => 'OneClickVirt Provision', 'APIVersion' => 'v1.0.0'];
+}
+
+function oneclickvirt_ConfigOptions()
+{
+    // 魔方以 config_optionN 存储，不能移动槽位，包括保留的 9、10。
+    $fields = [
+        'provider_id' => ['节点 ID', '1'], 'image' => ['镜像', ''],
+        'cpus' => ['CPU 核数', '1'], 'memory' => ['内存 (MiB)', '512'],
+        'disk' => ['硬盘 (GiB)', '10'], 'bandwidth' => ['带宽 (Mbps)', '100'],
+        'instance_type' => ['实例类型', 'container', ['container' => '容器', 'vm' => '虚拟机']],
+        'network_type' => ['网络类型', 'nat_ipv4', [
+            'nat_ipv4' => 'NAT IPv4', 'nat_ipv4_ipv6' => 'NAT IPv4+IPv6',
+            'dedicated_ipv4' => '独立 IPv4', 'dedicated_ipv4_ipv6' => '独立 IPv4+IPv6',
+            'ipv6_only' => '仅 IPv6', 'no_port_mapping' => '无端口映射',
+        ]],
+        'nat_limit' => ['端口规则上限（保留槽位）', '5'],
+        'udp_enabled' => ['UDP 转发（保留槽位）', 'false', ['false' => '禁用', 'true' => '启用']],
+        'traffic' => ['每周期流量 (GiB)，0 为不限', '100'],
+    ];
+    $options = [];
+    foreach ($fields as $key => $field) {
+        $options[$key] = ['name' => $field[0], 'default' => $field[1], 'key' => $key,
+            'type' => isset($field[2]) ? 'dropdown' : 'text'];
+        if (isset($field[2])) {
+            $options[$key]['options'] = $field[2];
+        }
+    }
+    return $options;
+}
+
+function oneclickvirt_origin($params)
+{
+    $host = trim((string) ($params['server_ip'] ?? ''), '[]');
+    $ipv6 = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6);
+    if (!$ipv6 && !preg_match('/^[a-z0-9][a-z0-9.-]*$/iD', $host)) {
+        throw new InvalidArgumentException('请填写 OneClickVirt 面板的域名或 IP，不含路径。');
+    }
+    $secure = in_array($params['secure'] ?? false, [true, 1, '1', 'on', 'yes', 'true'], true);
+    $port = (int) ($params['port'] ?? 0) ?: ($secure ? 443 : 80);
+    if ($port < 1 || $port > 65535) {
+        throw new InvalidArgumentException('无效的面板端口。');
+    }
+    return ($secure ? 'https' : 'http') . '://' . ($ipv6 ? '[' . $host . ']' : $host) . ':' . $port;
+}
+
+function oneclickvirt_request($params, $method, $path, $options = [])
+{
+    static $tokens = [];
+    try {
+        $origin = oneclickvirt_origin($params);
+        $client = new Client(['base_uri' => $origin, 'timeout' => 15, 'connect_timeout' => 5,
+            'verify' => true, 'allow_redirects' => false, 'http_errors' => false]);
+        $username = (string) ($params['server_username'] ?? '');
+        $password = (string) ($params['server_password'] ?? '');
+        $key = hash('sha256', $origin . "\0" . $username . "\0" . $password);
+        $options['headers']['Accept'] = 'application/json';
+        for ($attempt = 0; $attempt < 2; ++$attempt) {
+            if (empty($tokens[$key])) {
+                $login = $client->request('POST', '/api/v1/auth/login', ['json' => [
+                    'username' => $username, 'password' => $password,
+                    'loginType' => 'username', 'userType' => 'admin',
+                ]]);
+                $data = json_decode((string) $login->getBody(), true);
+                if (empty($data['data']['token'])) {
+                    return ['code' => 401, 'msg' => 'OneClickVirt 管理员登录失败。'];
+                }
+                $tokens[$key] = $data['data']['token'];
+            }
+            $options['headers']['Authorization'] = 'Bearer ' . $tokens[$key];
+            $response = $client->request($method, $path, $options);
+            $data = json_decode((string) $response->getBody(), true);
+            if ($response->getStatusCode() === 401 || (int) ($data['code'] ?? 0) === 401) {
+                unset($tokens[$key]);
+                continue;
+            }
+            return is_array($data) ? $data : ['code' => 502, 'msg' => 'OneClickVirt 返回了无效响应。'];
+        }
+    } catch (\Exception $e) {
+        // 不输出 Guzzle 请求、应答、密码或控制台票据。
+        return ['code' => 503, 'msg' => '无法连接 OneClickVirt，请检查地址、证书和网络。'];
+    }
+    return ['code' => 401, 'msg' => 'OneClickVirt 管理员会话失效。'];
+}
+
+function oneclickvirt_ok($res)
+{
+    return (int) ($res['code'] ?? 0) === 200;
+}
+
+function oneclickvirt_reply($success, $msg)
+{
+    return ['status' => $success ? 'success' : 'error', 'msg' => $msg];
+}
+
+function oneclickvirt_reference($params)
+{
+    $host = (int) ($params['hostid'] ?? 0);
+    $server = (int) ($params['serverid'] ?? 0);
+    if ($host > 0 && $server < 1) {
+        $server = (int) Db::name('host')->where('id', $host)->value('serverid');
+    }
+    return $server > 0 && $host > 0 ? 'mofang:' . $server . ':' . $host : null;
+}
+
+function oneclickvirt_provision($params)
+{
+    $ref = oneclickvirt_reference($params);
+    if ($ref === null) {
+        return ['code' => 400, 'msg' => '缺少魔方服务器或订单 ID。'];
+    }
+    return oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-external-ref', [
+        'query' => ['externalRef' => $ref],
+    ]);
+}
+
+function oneclickvirt_quota($params)
+{
+    $gb = $params['configoptions']['traffic'] ?? 100;
+    if (!is_numeric($gb) || !is_finite((float) $gb) || $gb < 0 || $gb > 1073741824) {
+        throw new InvalidArgumentException('流量必须是有效的非负 GiB 数。');
+    }
+    return $gb == 0 ? 0 : (int) ceil($gb * 1024);
+}
+
+function oneclickvirt_CreateAccount($params)
+{
+    $ref = oneclickvirt_reference($params);
+    $cfg = $params['configoptions'] ?? [];
+    $domain = $params['domain'] ?? '';
+    $name = is_array($domain) ? reset($domain) : $domain;
+    if ($ref === null || !preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', (string) $name) ||
+        empty($cfg['provider_id']) || empty($cfg['image'])) {
+        return oneclickvirt_reply(false, '缺少有效的订单、实例名称、节点或镜像。');
+    }
+    try {
+        $quota = oneclickvirt_quota($params);
+    } catch (InvalidArgumentException $e) {
+        return oneclickvirt_reply(false, $e->getMessage());
+    }
+    $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions', [
+        'headers' => ['Idempotency-Key' => $ref],
+        'json' => [
+            'externalRef' => $ref, 'name' => $name, 'provider_id' => (int) $cfg['provider_id'],
+            'image' => (string) $cfg['image'], 'cpu' => (int) ($cfg['cpus'] ?? 1),
+            'memory' => (int) ($cfg['memory'] ?? 512), 'disk' => (int) ($cfg['disk'] ?? 10),
+            'bandwidth' => (int) ($cfg['bandwidth'] ?? 100),
+            'instance_type' => $cfg['instance_type'] ?? 'container',
+            'network_type' => $cfg['network_type'] ?? 'nat_ipv4', 'trafficLimitMB' => $quota,
+        ],
+    ]);
+    if (!oneclickvirt_ok($res)) {
+        return oneclickvirt_reply(false, $res['msg'] ?? '开通请求未确认，请用同一订单重试。');
+    }
+    $status = $res['data']['status'] ?? '';
+    $accepted = in_array($status, ['queued', 'running', 'succeeded'], true);
+    return oneclickvirt_reply($accepted, $accepted ? '开通请求已受理，完成后会同步实例。'
+        : ($res['data']['error']['message'] ?? '开通状态待后台核对。'));
+}
+
+function oneclickvirt_live($result)
+{
+    return oneclickvirt_ok($result) && ($result['data']['status'] ?? '') === 'succeeded' &&
+        (int) ($result['data']['instanceId'] ?? 0) > 0 && !empty($result['data']['instance']);
+}
+
+function oneclickvirt_syncResult($params, $res)
+{
+    if (!oneclickvirt_live($res)) {
+        $state = $res['data']['status'] ?? '';
+        return oneclickvirt_reply(false, in_array($state, ['queued','running'], true)
+            ? '实例仍在开通中。' : ($res['data']['error']['message'] ?? $res['msg'] ?? '暂无可同步实例。'));
+    }
+    $instance = $res['data']['instance'];
+    $id = (int) $res['data']['instanceId'];
+    $detail = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
+    if (!oneclickvirt_ok($detail)) {
+        return oneclickvirt_reply(false, '实例详情暂不可用，请稍后同步。');
+    }
+    $fields = [
+        'dcimid' => $id, 'username' => (string) ($instance['username'] ?? ''),
+        'dedicatedip' => ($instance['publicIP'] ?? '') ?: ($instance['privateIP'] ?? ''),
+        'assignedips' => (string) ($instance['publicIPv6'] ?? ''), 'port' => (int) ($instance['sshPort'] ?? 0),
+    ];
+    if (!empty($detail['data']['password'])) {
+        // 使用平台实际生效的密码，不用节点 exec 写密，也不把密码放进 URL。
+        $fields['password'] = cmf_encrypt($detail['data']['password']);
+    }
+    $hostId = (int) $params['hostid'];
+    Db::name('host')->where('id', $hostId)->update($fields);
+    if (($instance['status'] ?? '') === 'running') {
+        Db::name('host')->where('id', $hostId)->where('domainstatus', 'Pending')->update(['domainstatus' => 'Active']);
+    }
+    return oneclickvirt_reply(true, '实例信息已同步。');
+}
+
+function oneclickvirt_Sync($params)
+{
+    return oneclickvirt_syncResult($params, oneclickvirt_provision($params));
+}
+
+function oneclickvirt_FiveMinuteCron()
+{
+    // Cursor paging prevents the first pending orders from starving the rest.
+    $cursor = 0;
+    do {
+        $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
+            ->field('a.id hostid, a.serverid, c.ip_address server_ip, c.port, c.secure, c.username server_username, c.password server_password')
+            ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active'])
+            ->where('a.id', '>', $cursor)
+            ->where(function ($q) { $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null'); })
+            ->order('a.id', 'asc')->limit(50)->select()->toArray();
+        foreach ($rows as $row) {
+            $cursor = (int) $row['hostid'];
+            try {
+                $row['server_password'] = aesPasswordDecode($row['server_password']);
+                $res = oneclickvirt_provision($row);
+                if (oneclickvirt_live($res)) {
+                    oneclickvirt_syncResult($row, $res);
+                }
+                // Queued, missing, unreachable and failed are not interchangeable.
+                // A failed admitted task remains inspectable in the admin panel.
+            } catch (\Exception $e) {
+                // Retry on the next cron; never stop, start or replace an instance here.
+                continue;
+            }
+        }
+    } while (count($rows) === 50);
+}
+
+function oneclickvirt_TestLink($params)
+{
+    $res = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances', ['query' => ['page' => 1, 'pageSize' => 1]]);
+    $ok = oneclickvirt_ok($res);
+    return ['status' => 200, 'data' => ['server_status' => $ok ? 1 : 0,
+        'msg' => $ok ? '连接成功' : ($res['msg'] ?? '连接失败')]];
+}
+
+function oneclickvirt_power($params, $action)
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '实例尚未就绪，或当前无法确认实例。');
+    }
+    $data = $res['data'];
+    $status = $data['instance']['status'] ?? '';
+    if ($action === 'stop') {
+        $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $data['provisionId'] . '/stop');
+        return oneclickvirt_reply(oneclickvirt_ok($res), $res['msg'] ?? '停机未确认。');
+    }
+    if ($action === 'start' || $action === 'restart') {
+        $traffic = oneclickvirt_request($params, 'GET', '/api/v1/provisions/' . $data['provisionId'] . '/traffic');
+        if (!oneclickvirt_ok($traffic) || (!empty($traffic['data']['limited']) || !empty($traffic['data']['overQuota']))) {
+            return oneclickvirt_reply(false, '实例受流量限制，或暂时无法确认流量状态。');
+        }
+    }
+    if ($action === 'start' && $status === 'running') {
+        return oneclickvirt_reply(true, '实例已在目标状态。');
+    }
+    $res = oneclickvirt_request($params, 'POST', '/api/v1/admin/instances/' . (int) $data['instanceId'] . '/action', [
+        'json' => ['action' => $action],
+    ]);
+    return oneclickvirt_reply(oneclickvirt_ok($res), $res['msg'] ?? '操作未确认。');
+}
+
+function oneclickvirt_On($params) { return oneclickvirt_power($params, 'start'); }
+function oneclickvirt_Off($params) { return oneclickvirt_power($params, 'stop'); }
+function oneclickvirt_Reboot($params) { return oneclickvirt_power($params, 'restart'); }
+function oneclickvirt_SuspendAccount($params) { return oneclickvirt_Off($params); }
+function oneclickvirt_UnsuspendAccount($params) { return oneclickvirt_On($params); }
+function oneclickvirt_Renew($params) { return oneclickvirt_reply(true, '计费续费已处理。'); }
+
+function oneclickvirt_TerminateAccount($params)
+{
+    $res = oneclickvirt_provision($params);
+    if (oneclickvirt_ok($res) && ($res['data']['status'] ?? '') === 'succeeded' &&
+        !empty($res['data']['instanceId']) && empty($res['data']['instance'])) {
+        return oneclickvirt_reply(true, '实例已不存在。');
+    }
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '未确认目标实例；若开通仍在排队，请先在后台取消任务。');
+    }
+    $done = oneclickvirt_request($params, 'DELETE', '/api/v1/admin/instances/' . (int) $res['data']['instanceId']);
+    return oneclickvirt_reply(oneclickvirt_ok($done), $done['msg'] ?? '删除未确认。');
+}
+
+function oneclickvirt_Status($params)
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_ok($res)) {
+        return oneclickvirt_reply(false, $res['msg'] ?? '无法查询开通状态。');
+    }
+    $stage = $res['data']['status'] ?? 'unknown';
+    $power = $res['data']['instance']['status'] ?? '';
+    $status = $power === 'running' ? 'on' : ($power === 'stopped' ? 'off' : 'unknown');
+    $labels = ['queued' => '开通排队中', 'running' => '正在开通', 'failed' => '开通失败',
+        'cancelled' => '开通已取消', 'unknown' => '开通状态待核对'];
+    $desc = $labels[$stage] ?? ($power ?: '实例已删除');
+    return ['status' => 'success', 'data' => ['status' => $status, 'des' => $desc]];
+}
+
+function oneclickvirt_ChangePackage($params)
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '实例尚未就绪。');
+    }
+    try {
+        $quota = oneclickvirt_quota($params);
+    } catch (InvalidArgumentException $e) {
+        return oneclickvirt_reply(false, $e->getMessage());
+    }
+    $traffic = oneclickvirt_request($params, 'PUT', '/api/v1/provisions/' . $res['data']['provisionId'] . '/traffic', [
+        'json' => ['trafficLimitMB' => $quota],
+    ]);
+    if (!oneclickvirt_ok($traffic)) {
+        return oneclickvirt_reply(false, $traffic['msg'] ?? '流量套餐更新失败。');
+    }
+    $cfg = $params['configoptions'] ?? [];
+    $sizes = [];
+    foreach (['cpus' => 'cpu', 'memory' => 'memory', 'disk' => 'disk'] as $key => $field) {
+        if (!empty($cfg[$key])) {
+            $sizes[$field] = (int) $cfg[$key] * ($key === 'disk' ? 1024 : 1);
+        }
+    }
+    if (!$sizes) {
+        return oneclickvirt_reply(true, '流量套餐已更新。');
+    }
+    $update = oneclickvirt_request($params, 'PUT', '/api/v1/admin/instances/' . (int) $res['data']['instanceId'], ['json' => $sizes]);
+    return oneclickvirt_reply(oneclickvirt_ok($update), oneclickvirt_ok($update)
+        ? '流量和规格记录已更新；计算资源以平台实际应用结果为准。'
+        : '流量已更新，但计算规格更新失败，请重试或在后台核对。');
+}
+
+function oneclickvirt_Vnc($params)
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '实例尚未就绪。');
+    }
+    $ticket = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $res['data']['provisionId'] . '/console');
+    $url = $ticket['data']['url'] ?? '';
+    if (!oneclickvirt_ok($ticket) || !preg_match('~^/#/provision-console/[1-9][0-9]*/[a-zA-Z0-9_.-]+$~D', $url)) {
+        return oneclickvirt_reply(false, $ticket['msg'] ?? '无法创建控制台链接。');
+    }
+    // 魔方直接打开 OneClickVirt 页面；不嵌套魔方 noVNC，也不返回 SSH 密码。
+    return ['status' => 'success', 'msg' => '打开 OneClickVirt 控制台',
+        'url' => oneclickvirt_origin($params) . $url, 'pass' => ''];
+}
+
+function oneclickvirt_AdminButton($params) { return ['Sync' => '同步状态']; }
+function oneclickvirt_ClientArea($params) { return ['info' => ['name' => '实例信息']]; }
+
+function oneclickvirt_ClientAreaOutput($params, $key)
+{
+    if ($key !== 'info') {
+        return '';
+    }
+    $status = oneclickvirt_Status($params);
+    $statusText = $status['data']['des'] ?? $status['msg'] ?? '未知';
+    $trafficText = '暂无流量数据';
+    $res = oneclickvirt_provision($params);
+    if (oneclickvirt_live($res)) {
+        $traffic = oneclickvirt_request($params, 'GET', '/api/v1/provisions/' . $res['data']['provisionId'] . '/traffic');
+        $data = $traffic['data'] ?? [];
+        if (oneclickvirt_ok($traffic) && isset($data['usedMB'])) {
+            $trafficText = sprintf('已用 %.2f GiB', $data['usedMB'] / 1024);
+            if (($data['limitMB'] ?? 0) > 0) {
+                $trafficText .= sprintf(' / %.2f GiB', $data['limitMB'] / 1024);
+            } else {
+                $trafficText .= ' / 不限';
+            }
+        } elseif (oneclickvirt_ok($traffic) && empty($data['meteringEnabled'])) {
+            $trafficText = '节点未开启流量统计';
+        }
+    }
+    return ['template' => 'templates/info.html', 'vars' => [
+        'status_text' => htmlspecialchars($statusText, ENT_QUOTES, 'UTF-8'), 'traffic_text' => $trafficText,
+    ]];
+}

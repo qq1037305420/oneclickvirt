@@ -34,6 +34,10 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusConflict, "PROVISION_CONFLICT", "This externalRef or key is already in use. Look up the original request."
 	case errors.Is(err, service.ErrNotFound):
 		status, code, msg = http.StatusNotFound, "PROVISION_NOT_FOUND", "Provision or provider not found."
+	case errors.Is(err, service.ErrInstanceNotReady):
+		status, code, msg = http.StatusConflict, "INSTANCE_NOT_READY", err.Error()
+	case errors.Is(err, service.ErrMeteringDisabled):
+		status, code, msg = http.StatusConflict, "METERING_DISABLED", err.Error()
 	case errors.Is(err, service.ErrRejected):
 		status, code, msg = http.StatusConflict, "PROVIDER_REJECTED", "The provider did not accept this instance configuration."
 	case errors.Is(err, service.ErrQueue), errors.Is(err, service.ErrUnavailable):

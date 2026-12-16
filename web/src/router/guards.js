@@ -61,7 +61,7 @@ export function setupRouterGuards(router) {
     NProgress.start()
     
     const userStore = useUserStore()
-    const isPublicShareRoute = to.path.startsWith('/share/instances/')
+    const isPublicShareRoute = to.path.startsWith('/share/instances/') || to.name === 'ProvisionConsole'
     
     // 检查URL参数中是否有OAuth2 token（避免跨域localStorage隔离问题）
     const urlParams = new URLSearchParams(window.location.search)

@@ -52,6 +52,7 @@ type Input struct {
 	Bandwidth      int    `json:"bandwidth"`
 	InstanceType   string `json:"instance_type"`
 	NetworkType    string `json:"network_type"`
+	TrafficLimitMB int64  `json:"trafficLimitMB,omitempty"` // MiB per provider cycle, zero is unlimited
 	BillingManaged *bool  `json:"billingManaged,omitempty"`
 }
 
@@ -132,6 +133,9 @@ func normalize(in Input, key string) (Input, string, string, error) {
 		(in.InstanceType != "vm" && in.InstanceType != "container") ||
 		(in.NetworkType != "" && !providerModel.IsInstanceNetworkType(in.NetworkType)) {
 		return Input{}, "", "", fmt.Errorf("%w: check name, provider, image, size, instance type and network type", ErrInvalid)
+	}
+	if !validTrafficLimit(in.TrafficLimitMB) {
+		return Input{}, "", "", fmt.Errorf("%w: trafficLimitMB out of range", ErrInvalid)
 	}
 	if in.BillingManaged == nil {
 		enabled := true
@@ -232,6 +236,7 @@ func (s *Service) Submit(ctx context.Context, actor Actor, input Input, idempote
 		}
 		return Result{}, false, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
+	prepared.Task.ProvisionTrafficLimitMB = in.TrafficLimitMB
 	if *in.BillingManaged {
 		expiry := time.Now().UTC().AddDate(10, 0, 0)
 		prepared.Task.ProvisionExpiresAt = &expiry
@@ -262,6 +267,11 @@ func (s *Service) Submit(ctx context.Context, actor Actor, input Input, idempote
 		}
 		if err := verifyProvider(tx, actor, in.ProviderID, true); err != nil {
 			return err
+		}
+		if in.TrafficLimitMB > 0 {
+			if _, err := requireMetering(tx, in.ProviderID); err != nil {
+				return err
+			}
 		}
 		work, err := s.enqueue(tx, in.ProviderID, string(taskData), prepared.Timeout)
 		if err != nil {
