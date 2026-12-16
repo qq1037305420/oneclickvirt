@@ -1,11 +1,21 @@
 # 魔方财务 OneClickVirt 模块
 
-PHP 源码、模板和 [Provision API](../../docs/provision-api.md) 随同 OneClickVirt
-存放。使用新主机订单测试，模块不会认领按旧 API 创建的同名机器。
+完整的 PHP 入口是仓库根目录的 [`oneclickvirt.php`](../../oneclickvirt.php)，
+配套模板和测试保存在本目录。使用新主机订单测试，模块不会认领按旧 API
+创建的同名机器。后端接口见 [Provision API](../../docs/provision-api.md)。
 
-1. 部署同一版本的 OneClickVirt 后端和 Web 前端。复制这里的整个
-   `oneclickvirt/` 目录到魔方当前版本的服务器模块目录（与已有的魔方
-   `oneclickvirt` 模块同路径）。沿用魔方自带的 ThinkPHP、Guzzle、加解密函数。
+1. 部署同一版本的 OneClickVirt 后端和 Web 前端。在魔方的服务器模块目录
+   下创建或更新 `oneclickvirt/`，把仓库根目录的 `oneclickvirt.php` 和
+   本目录下的 [`oneclickvirt/templates/`](oneclickvirt/templates/) 一起复制进去：
+
+   ```text
+   oneclickvirt/
+   ├── oneclickvirt.php
+   └── templates/
+       └── info.html
+   ```
+
+   沿用魔方自带的 ThinkPHP、Guzzle 和加密函数。测试文件不用复制。
 2. 在魔方中填入浏览器也能打开的 **OneClickVirt HTTPS 域名和端口**，
    先保存服务器记录，再按下文为该记录设置专用 Token。TLS 校验不可关闭。
    HTTPS 反代需保留公开 Host/scheme 并支持 WebSocket Upgrade。
@@ -53,6 +63,6 @@ PHP 源码、模板和 [Provision API](../../docs/provision-api.md) 随同 OneCl
 ## 本地检查
 
 ```sh
-php -l integrations/mofang/oneclickvirt/oneclickvirt.php
+php -l oneclickvirt.php
 php integrations/mofang/tests/module_test.php
 ```

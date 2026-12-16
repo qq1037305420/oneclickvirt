@@ -26,7 +26,7 @@ namespace GuzzleHttp {
 
 namespace {
     use GuzzleHttp\Client;
-    require __DIR__ . '/../oneclickvirt/oneclickvirt.php';
+    require dirname(__DIR__, 3) . '/oneclickvirt.php';
 
     function check($condition, $msg) {
         if (!$condition) { throw new RuntimeException($msg); }

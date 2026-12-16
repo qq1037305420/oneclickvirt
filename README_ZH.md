@@ -16,6 +16,8 @@
 
 [English Docs](README.md) | [中文文档](README_ZH.md)
 
+魔方财务对接：[`oneclickvirt.php`](oneclickvirt.php) · [安装与 Token 配置](integrations/mofang/README.md)。
+
 ## 详细说明
 
 [www.spiritlhl.net](https://www.spiritlhl.net/guide/oneclickvirt/oneclickvirt_precheck.html)
