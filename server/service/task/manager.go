@@ -146,6 +146,27 @@ func (s *TaskService) CreateTask(userID uint, providerID *uint, instanceID *uint
 		return nil, err
 	}
 
+	task := s.newTask(userID, providerID, instanceID, taskType, taskData, timeoutDuration)
+	err := s.dbService.ExecuteTransaction(context.Background(), func(tx *gorm.DB) error {
+		return s.insertTaskInTx(tx, task)
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("创建任务失败: %v", err)
+	}
+
+	global.APP_LOG.Info("任务创建成功",
+		zap.Uint("taskId", task.ID),
+		zap.String("taskType", taskType),
+		zap.Uint("userId", userID),
+		zap.Int("estimatedDuration", task.EstimatedDuration),
+		zap.Int("cpu", task.PreallocatedCPU),
+		zap.Int("memory", task.PreallocatedMemory))
+
+	return task, nil
+}
+
+func (s *TaskService) newTask(userID uint, providerID, instanceID *uint, taskType, taskData string, timeoutDuration int) *adminModel.Task {
 	if timeoutDuration <= 0 {
 		timeoutDuration = s.getDefaultTimeout(taskType)
 	}
@@ -164,7 +185,7 @@ func (s *TaskService) CreateTask(userID uint, providerID *uint, instanceID *uint
 	// 计算预计执行时长
 	estimatedDuration := s.calculateEstimatedDuration(taskType, instanceType)
 
-	task := &adminModel.Task{
+	return &adminModel.Task{
 		UserID:                userID,
 		ProviderID:            providerID,
 		InstanceID:            instanceID,
@@ -179,33 +200,29 @@ func (s *TaskService) CreateTask(userID uint, providerID *uint, instanceID *uint
 		PreallocatedDisk:      disk,
 		PreallocatedBandwidth: bandwidth,
 	}
+}
 
-	err := s.dbService.ExecuteTransaction(context.Background(), func(tx *gorm.DB) error {
-		if err := s.EnsureTaskPoolAcceptingInTx(tx); err != nil {
-			return err
-		}
-		if err := reserveInstanceOperationInTx(tx, task); err != nil {
-			return err
-		}
-		if err := s.reserveCreateTaskResourcesInTx(tx, task); err != nil {
-			return err
-		}
-		return tx.Create(task).Error
-	})
-
-	if err != nil {
-		return nil, fmt.Errorf("创建任务失败: %v", err)
+// EnqueueProvisionInTx uses the same admission and capacity reservations as
+// CreateTask, while the caller atomically records the billing correlation ID.
+func (s *TaskService) EnqueueProvisionInTx(tx *gorm.DB, providerID uint, taskData string, timeout int) (*adminModel.Task, error) {
+	task := s.newTask(0, &providerID, nil, "create", taskData, timeout)
+	if err := s.insertTaskInTx(tx, task); err != nil {
+		return nil, err
 	}
-
-	global.APP_LOG.Info("任务创建成功",
-		zap.Uint("taskId", task.ID),
-		zap.String("taskType", taskType),
-		zap.Uint("userId", userID),
-		zap.Int("estimatedDuration", estimatedDuration),
-		zap.Int("cpu", cpu),
-		zap.Int("memory", memory))
-
 	return task, nil
+}
+
+func (s *TaskService) insertTaskInTx(tx *gorm.DB, task *adminModel.Task) error {
+	if err := s.EnsureTaskPoolAcceptingInTx(tx); err != nil {
+		return err
+	}
+	if err := reserveInstanceOperationInTx(tx, task); err != nil {
+		return err
+	}
+	if err := s.reserveCreateTaskResourcesInTx(tx, task); err != nil {
+		return err
+	}
+	return tx.Create(task).Error
 }
 
 func (s *TaskService) reserveCreateTaskResourcesInTx(tx *gorm.DB, task *adminModel.Task) error {

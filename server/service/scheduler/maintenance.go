@@ -7,6 +7,7 @@ import (
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
 	"oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
 	"oneclickvirt/service/system"
 	"oneclickvirt/utils"
 
@@ -165,12 +166,19 @@ func (s *SchedulerService) cleanupOldTasks() {
 	ctx, cancel := boundedSchedulerContext(s.ctx, 30*time.Second)
 	defer cancel()
 	terminalStatuses := []string{"completed", "failed", "cancelled", "timeout"}
+	hasProvisionRequests := global.APP_DB.WithContext(ctx).Migrator().HasTable(&provisionModel.Request{})
 	var deleted int64
 	for batch := 0; batch < taskCleanupMaxBatches; batch++ {
 		var ids []uint
-		if err := global.APP_DB.WithContext(ctx).Unscoped().Model(&adminModel.Task{}).
-			Where("status IN ? AND updated_at < ?", terminalStatuses, oldThreshold).
-			Order("updated_at ASC, id ASC").
+		query := global.APP_DB.WithContext(ctx).Unscoped().Model(&adminModel.Task{}).
+			Where("status IN ? AND updated_at < ?", terminalStatuses, oldThreshold)
+		if hasProvisionRequests {
+			// Billing clients can still reconcile a host after old ordinary
+			// tasks expire; preserve only tasks linked to Provision.
+			linked := global.APP_DB.WithContext(ctx).Model(&provisionModel.Request{}).Select("task_id")
+			query = query.Where("id NOT IN (?)", linked)
+		}
+		if err := query.Order("updated_at ASC, id ASC").
 			Limit(taskCleanupBatchSize).
 			Pluck("id", &ids).Error; err != nil {
 			global.APP_LOG.Warn("Failed to select old task cleanup batch", zap.Error(err))

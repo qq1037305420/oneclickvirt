@@ -374,6 +374,8 @@ func SetupRouter() *gin.Engine {
 		AdminGroup.Use(middleware.DatabaseHealthCheck())
 		InitAdminRouter(AdminGroup)
 
+		InitProvisionRouter(ApiGroup)
+
 		// OAuth2 管理路由（需要数据库健康检查和管理员权限）
 		OAuth2AdminGroup := ApiGroup.Group("")
 		OAuth2AdminGroup.Use(middleware.DatabaseHealthCheck())

@@ -371,8 +371,33 @@ func (s *Service) GetInstanceList(req admin.InstanceListRequest, ownerAdminID ui
 
 // CreateInstance 创建实例，返回异步创建任务。
 func (s *Service) CreateInstance(req admin.CreateInstanceRequest, ownerAdminID ...uint) (*adminModel.Task, error) {
-	ownerID := firstOwnerAdminID(ownerAdminID)
+	prepared, err := s.PrepareCreate(req, firstOwnerAdminID(ownerAdminID))
+	if err != nil {
+		return nil, err
+	}
+	taskData, err := json.Marshal(prepared.Task)
+	if err != nil {
+		return nil, fmt.Errorf("序列化创建任务数据失败: %w", err)
+	}
+	task, err := s.taskService.CreateTask(req.UserID, &prepared.ProviderID, nil, "create", string(taskData), prepared.Timeout)
+	if err != nil {
+		return nil, err
+	}
+	if global.APP_SCHEDULER != nil {
+		global.APP_SCHEDULER.TriggerTaskProcessing()
+	}
+	return task, nil
+}
 
+// PreparedCreate is the validated input for the common instance create queue.
+type PreparedCreate struct {
+	ProviderID uint
+	Task       adminModel.CreateInstanceTaskRequest
+	Timeout    int
+}
+
+// PrepareCreate builds the same task used by the legacy admin create endpoint.
+func (s *Service) PrepareCreate(req admin.CreateInstanceRequest, ownerID uint) (*PreparedCreate, error) {
 	// 检查提供商是否存在和冻结状态（这些是非并发敏感的快速读，无需放入创建事务）
 	provider, err := s.resolveCreateProvider(req, ownerID)
 	if err != nil {
@@ -496,19 +521,7 @@ func (s *Service) CreateInstance(req admin.CreateInstanceRequest, ownerAdminID .
 		GpuEnabled:   req.GpuEnabled,
 		GpuDeviceIds: req.GpuDeviceIds,
 	}
-	taskData, err := json.Marshal(taskReq)
-	if err != nil {
-		return nil, fmt.Errorf("序列化创建任务失败: %w", err)
-	}
-	createTimeout := utils.GetCreateTaskTimeout(provider.Type, req.InstanceType)
-	task, err := s.taskService.CreateTask(req.UserID, &provider.ID, nil, "create", string(taskData), createTimeout)
-	if err != nil {
-		return nil, err
-	}
-	if global.APP_SCHEDULER != nil {
-		global.APP_SCHEDULER.TriggerTaskProcessing()
-	}
-	return task, nil
+	return &PreparedCreate{ProviderID: provider.ID, Task: taskReq, Timeout: utils.GetCreateTaskTimeout(provider.Type, req.InstanceType)}, nil
 }
 
 func (s *Service) resolveCreateProvider(req admin.CreateInstanceRequest, ownerAdminID uint) (*providerModel.Provider, error) {

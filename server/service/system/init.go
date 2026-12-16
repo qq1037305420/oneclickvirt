@@ -25,6 +25,7 @@ import (
 	oauth2Model "oneclickvirt/model/oauth2"
 	permissionModel "oneclickvirt/model/permission"
 	providerModel "oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
 	resourceModel "oneclickvirt/model/resource"
 	systemModel "oneclickvirt/model/system"
 	userModel "oneclickvirt/model/user"
@@ -202,6 +203,7 @@ func (s *InitService) AutoMigrateTables() error {
 		&providerModel.InstanceSnapshot{},
 		&providerModel.SnapshotSchedule{},
 		&adminModel.Task{},
+		&provisionModel.Request{},
 
 		// 资源管理表
 		&resourceModel.ResourceReservation{},

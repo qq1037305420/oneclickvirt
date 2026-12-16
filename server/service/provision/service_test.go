@@ -1,0 +1,237 @@
+package provision
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	adminModel "oneclickvirt/model/admin"
+	providerModel "oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
+	"oneclickvirt/service/admin/instance"
+
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+func fixture(t *testing.T) (*Service, Input, Actor, *atomic.Int32) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:provision-"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&providerModel.Provider{}, &adminModel.Task{}, &provisionModel.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	// The full Provider and Instance models both declare legacy index
+	// names that SQLite (unlike PostgreSQL/MySQL) makes database-global.
+	if err := db.Exec(`CREATE TABLE instances (
+		id integer primary key, provider_id integer, name text, status text,
+		public_ip text, private_ip text, public_ipv6 text, ssh_host text,
+		ssh_port integer, username text, password text, is_manual_expiry boolean,
+		expires_at datetime, deleted_at datetime
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	node := providerModel.Provider{Name: "node", Type: "docker", OwnerAdminID: 10}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	notifications := new(atomic.Int32)
+	s := &Service{
+		db: db,
+		prepare: func(req adminModel.CreateInstanceRequest, owner uint) (*instance.PreparedCreate, error) {
+			return &instance.PreparedCreate{ProviderID: req.ProviderID, Task: adminModel.CreateInstanceTaskRequest{
+				Name: req.Name, AdminDirect: true, Image: req.Image, ProviderId: req.ProviderID,
+			}, Timeout: 60}, nil
+		},
+		enqueue: func(tx *gorm.DB, providerID uint, raw string, timeout int) (*adminModel.Task, error) {
+			job := &adminModel.Task{ProviderID: &providerID, TaskType: "create", Status: "pending", TaskData: raw}
+			return job, tx.Create(job).Error
+		},
+		notify: func() { notifications.Add(1) },
+	}
+	return s, Input{ExternalRef: "mofang:3:841", Name: "dev-841", ProviderID: node.ID, Image: "debian:12",
+		CPU: 2, Memory: 1024, Disk: 10, InstanceType: "container"}, Actor{OperatorID: 10, ProviderOwnerID: 10}, notifications
+}
+
+func TestSubmitIsAtomicAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s, in, actor, notified := fixture(t)
+	type completion struct {
+		result  Result
+		created bool
+		err     error
+	}
+	var wg sync.WaitGroup
+	replies := make(chan completion, 8)
+	for range 8 {
+		wg.Go(func() {
+			result, created, err := s.Submit(ctx, actor, in, "billing-retry")
+			replies <- completion{result, created, err}
+		})
+	}
+	wg.Wait()
+	close(replies)
+	var id string
+	var taskID uint
+	var created int
+	for reply := range replies {
+		if reply.err != nil {
+			t.Fatal(reply.err)
+		}
+		if id == "" {
+			id, taskID = reply.result.ProvisionID, reply.result.TaskID
+		}
+		if id != reply.result.ProvisionID || taskID != reply.result.TaskID || reply.result.Status != "queued" {
+			t.Fatalf("unexpected replay: %#v", reply.result)
+		}
+		if reply.created {
+			created++
+		}
+	}
+	if id == "" || taskID == 0 || created != 1 || notified.Load() != 1 {
+		t.Fatalf("expected exactly one admitted task: id=%q task=%d created=%d notified=%d", id, taskID, created, notified.Load())
+	}
+	var work adminModel.Task
+	if err := s.db.First(&work, taskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var payload adminModel.CreateInstanceTaskRequest
+	if err := json.Unmarshal([]byte(work.TaskData), &payload); err != nil || payload.ProvisionExpiresAt == nil {
+		t.Fatalf("billing manual expiry was not recorded: %v", err)
+	}
+	altered := in
+	altered.CPU++
+	if _, _, err := s.Submit(ctx, actor, altered, "billing-retry"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed request: %v", err)
+	}
+	if _, _, err := s.Submit(ctx, actor, in, "different-key"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("external reference reused under different key: %v", err)
+	}
+	altered = in
+	altered.ExternalRef += ":different"
+	if _, _, err := s.Submit(ctx, actor, altered, "billing-retry"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("key reused under different external reference: %v", err)
+	}
+	ref, err := s.ByExternalRef(ctx, actor, in.ExternalRef)
+	if err != nil || ref.ProvisionID != id {
+		t.Fatalf("lookup by host reference = %#v, %v", ref, err)
+	}
+	for _, other := range []Actor{{OperatorID: 11}, {OperatorID: 10, ProviderOwnerID: 11}} {
+		if _, err := s.Get(ctx, other, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("lookup escaped caller/node scope: %v", err)
+		}
+	}
+}
+
+func TestQueueFailureRollsBackBothRecords(t *testing.T) {
+	ctx := context.Background()
+	s, in, actor, notified := fixture(t)
+	okEnqueue := s.enqueue
+	s.enqueue = func(tx *gorm.DB, providerID uint, raw string, timeout int) (*adminModel.Task, error) {
+		job, err := okEnqueue(tx, providerID, raw, timeout)
+		if err != nil {
+			return nil, err
+		}
+		return job, fmt.Errorf("test queue not available")
+	}
+	if _, _, err := s.Submit(ctx, actor, in, ""); !errors.Is(err, ErrQueue) {
+		t.Fatalf("expected queue error: %v", err)
+	}
+	for _, model := range []any{&adminModel.Task{}, &provisionModel.Request{}} {
+		var count int64
+		if err := s.db.Model(model).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("%T count=%d error=%v", model, count, err)
+		}
+	}
+	s.enqueue = okEnqueue
+	_, created, err := s.Submit(ctx, actor, in, "")
+	if err != nil || !created || notified.Load() != 1 {
+		t.Fatalf("retry failed: created=%v notifications=%d err=%v", created, notified.Load(), err)
+	}
+}
+
+func TestStatusReturnsOnlyFinalRedactedResult(t *testing.T) {
+	ctx := context.Background()
+	s, in, actor, _ := fixture(t)
+	req, _, err := s.Submit(ctx, actor, in, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := providerModel.Instance{ID: 1, Name: "renamed-instance", ProviderID: in.ProviderID, Status: "running",
+		PublicIP: "192.0.2.11", SSHPort: 2222, Username: "root", Password: "never-return-this-secret",
+		IsManualExpiry: true}
+	if err := s.db.Table("instances").Create(map[string]any{
+		"id": vm.ID, "provider_id": vm.ProviderID, "name": vm.Name, "status": vm.Status,
+		"public_ip": vm.PublicIP, "ssh_port": vm.SSHPort, "username": vm.Username,
+		"password": vm.Password, "is_manual_expiry": vm.IsManualExpiry,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	finish := time.Now().UTC()
+	for _, tc := range []struct {
+		raw, status, code string
+		finalResult       bool
+	}{
+		{"running", "running", "", false},
+		{"failed", "failed", "PROVISION_FAILED", false},
+		{"timeout", "failed", "PROVISION_TIMEOUT", false},
+		{"cancelled", "cancelled", "PROVISION_CANCELLED", false},
+		{"completed", "succeeded", "", true},
+	} {
+		if err := s.db.Model(&adminModel.Task{}).Where("id = ?", req.TaskID).
+			Updates(map[string]any{"status": tc.raw, "instance_id": vm.ID, "completed_at": finish, "error_message": "never-return-task-secrets"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, actor, req.ProvisionID)
+		if err != nil || got.Status != tc.status {
+			t.Fatalf("status %s = %#v, %v", tc.raw, got, err)
+		}
+		if tc.code != "" && (got.Error == nil || got.Error.Code != tc.code) {
+			t.Fatalf("error not classified: %#v", got)
+		}
+		if tc.finalResult {
+			if got.InstanceID == nil || *got.InstanceID != vm.ID || got.Instance == nil ||
+				got.Instance.Name != vm.Name || got.Instance.SSHPort != 2222 || !got.Instance.IsManualExpiry {
+				t.Fatalf("missing synchronized instance data: %#v", got)
+			}
+		} else if got.InstanceID != nil || got.Instance != nil {
+			t.Fatal("published instance before a successful task")
+		}
+		raw, _ := json.Marshal(got)
+		if strings.Contains(string(raw), "never-return") {
+			t.Fatal("a secret escaped the public response")
+		}
+	}
+	if err := s.db.Delete(&vm).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, actor, req.ProvisionID)
+	if err != nil || got.Status != "succeeded" || got.InstanceID == nil || got.Instance != nil {
+		t.Fatalf("later instance deletion must not invalidate original success: %#v, %v", got, err)
+	}
+	if err := s.db.Delete(&adminModel.Task{}, req.TaskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(ctx, actor, req.ProvisionID)
+	if err != nil || got.Status != "unknown" || got.Error == nil || got.Error.Code != "TASK_UNAVAILABLE" {
+		t.Fatalf("missing task must not become a failed or new order: %#v, %v", got, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	adminModel "oneclickvirt/model/admin"
+	provisionModel "oneclickvirt/model/provision"
 )
 
 func TestCleanupOldTasksDeletesInBatchesAndPreservesActiveOrRecentRows(t *testing.T) {
@@ -49,5 +50,35 @@ func TestCleanupOldTasksDeletesInBatchesAndPreservesActiveOrRecentRows(t *testin
 	}
 	if activeOld != 1 || recentCompleted != 1 || recentTimeout != 1 {
 		t.Fatalf("preserved counts = active:%d recent-completed:%d recent-timeout:%d", activeOld, recentCompleted, recentTimeout)
+	}
+}
+
+func TestCleanupOldTasksKeepsProvisionTaskHistory(t *testing.T) {
+	db := newInstanceRecoveryTestDB(t)
+	if err := db.AutoMigrate(&provisionModel.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	rows := []adminModel.Task{
+		{TaskType: "create", Status: "completed", TaskData: "{}", UpdatedAt: old},
+		{TaskType: "create", Status: "completed", TaskData: "{}", UpdatedAt: old},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&provisionModel.Request{
+		ID: "billing-request", OperatorID: 1, ExternalRef: "billing:1:2",
+		ExternalRefHash: "ref", IdempotencyHash: "key", PayloadHash: "payload",
+		ProviderID: 1, TaskID: rows[0].ID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	NewSchedulerService(nil).cleanupOldTasks()
+	var ids []uint
+	if err := db.Model(&adminModel.Task{}).Pluck("id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != rows[0].ID {
+		t.Fatalf("remaining tasks = %v; want linked task %d only", ids, rows[0].ID)
 	}
 }

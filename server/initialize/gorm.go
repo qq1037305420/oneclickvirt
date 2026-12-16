@@ -12,6 +12,7 @@ import (
 	oauth2Model "oneclickvirt/model/oauth2"
 	permissionModel "oneclickvirt/model/permission"
 	providerModel "oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
 	resourceModel "oneclickvirt/model/resource"
 	systemModel "oneclickvirt/model/system"
 	userModel "oneclickvirt/model/user"
@@ -130,6 +131,7 @@ func RegisterTables(db *gorm.DB) {
 		&providerModel.SnapshotSchedule{},   // 实例计划快照表
 		&providerModel.SnapshotTask{},       // 实例快照后台任务表
 		&adminModel.Task{},                  // 用户任务表
+		&provisionModel.Request{},
 
 		// 资源管理表
 		&resourceModel.ResourceReservation{}, // 资源预留表

@@ -612,6 +612,9 @@ type CreateInstanceTaskRequest struct {
 	Description string `json:"description"`
 	SessionId   string `json:"sessionId"` // 会话ID，用于新的资源预留机制
 	// 管理端直连创建模式：不依赖系统镜像表和规格ID，仍复用统一创建任务管线。
+	// Set only by the standalone Provision module for billing-managed instances.
+	ProvisionExpiresAt *time.Time `json:"provisionExpiresAt,omitempty"`
+
 	AdminDirect  bool   `json:"adminDirect,omitempty"`
 	Name         string `json:"name,omitempty"`
 	Image        string `json:"image,omitempty"`

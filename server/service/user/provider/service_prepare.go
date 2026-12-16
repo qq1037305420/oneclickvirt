@@ -140,6 +140,10 @@ func (s *Service) prepareInstanceCreation(ctx context.Context, task *adminModel.
 
 		// 设置实例到期时间：节点到期优先；节点不过期且启用签到时，使用签到默认到期天数。
 		expiredAt := determineInitialInstanceExpiryInTx(tx, &provider)
+		manualExpiry := directCreate && taskReq.ProvisionExpiresAt != nil
+		if manualExpiry {
+			expiredAt = taskReq.ProvisionExpiresAt
+		}
 		gpuEnabled := provider.GpuEnabled && taskReq.GpuEnabled && utils.SupportsContainerGPUProvider(provider.Type, instanceType)
 		gpuDeviceIDs := ""
 		if gpuEnabled {
@@ -183,7 +187,7 @@ func (s *Service) prepareInstanceCreation(ctx context.Context, task *adminModel.
 			OSType:               osType,
 			NetworkType:          networkType, // 保存本实例选择的类型，节点默认值变化不会改写该快照
 			ExpiresAt:            expiredAt,
-			IsManualExpiry:       false,        // 默认非手动设置，跟随节点
+			IsManualExpiry:       manualExpiry,
 			MaxTraffic:           0,            // 默认为0，表示继承用户等级限制，不单独限制实例
 			TrafficLimited:       false,        // 显式设置为false，确保不会因流量误判为超限
 			TrafficLimitReason:   "",           // 初始无限制原因
