@@ -134,6 +134,11 @@ func (s *ApiTokenService) GetTokenList(userID uint, req auth.ApiTokenListRequest
 		return nil, 0, err
 	}
 
+	for i := range tokens {
+		if tokens[i].Purpose != "" {
+			tokens[i].Token = ""
+		}
+	}
 	return tokens, total, nil
 }
 
@@ -163,6 +168,11 @@ func (s *ApiTokenService) GetAdminTokenList(req auth.ApiTokenListRequest) ([]aut
 		return nil, 0, err
 	}
 
+	for i := range tokens {
+		if tokens[i].Purpose != "" {
+			tokens[i].Token = ""
+		}
+	}
 	return tokens, total, nil
 }
 
@@ -230,23 +240,32 @@ func (s *ApiTokenService) ValidateToken(rawToken string) (*auth.AuthContext, *au
 
 	// 检查所属用户是否存在且状态正常
 	var user struct {
-		ID       uint
-		Status   int
-		UserType string
+		ID                  uint
+		Status              int
+		UserType            string
+		TokensInvalidatedAt *time.Time
 	}
-	if err := global.APP_DB.Table("users").
-		Select("id", "status", "user_type").
-		Where("id = ?", apiToken.UserID).First(&user).Error; err != nil {
+	owner := global.APP_DB.Table("users").Select("id", "status", "user_type").Where("id = ?", apiToken.UserID)
+	if apiToken.Purpose != "" {
+		owner = owner.Select("id", "status", "user_type", "tokens_invalidated_at").Where("deleted_at IS NULL")
+	}
+	if err := owner.First(&user).Error; err != nil {
 		return nil, nil, common.NewError(common.CodeUnauthorized, "Token关联的用户不存在")
 	}
 	if user.Status != 1 {
 		return nil, nil, common.NewError(common.CodeUnauthorized, "Token关联的用户已被禁用")
 	}
 
+	if apiToken.Purpose != "" && (apiToken.Purpose != auth.APITokenPurposeProvision || apiToken.ProviderID == 0 ||
+		apiToken.ExpiresAt == nil || (user.TokensInvalidatedAt != nil && apiToken.CreatedAt.Before(*user.TokensInvalidatedAt))) {
+		return nil, nil, common.NewError(common.CodeUnauthorized, "服务令牌已失效")
+	}
+
 	// 更新使用记录（异步，不阻塞验证）
+	db := global.APP_DB
 	go func() {
 		now := time.Now()
-		global.APP_DB.Model(&apiToken).Updates(map[string]interface{}{
+		db.Model(&apiToken).Updates(map[string]interface{}{
 			"last_used_at": now,
 			"use_count":    gorm.Expr("use_count + 1"),
 		})
@@ -254,12 +273,15 @@ func (s *ApiTokenService) ValidateToken(rawToken string) (*auth.AuthContext, *au
 
 	// 构建认证上下文（与JWT认证上下文一致的结构）
 	authCtx := &auth.AuthContext{
-		UserID:       apiToken.UserID,
-		Username:     apiToken.Username,
-		UserType:     apiToken.UserType,
-		Level:        s.getLevelByUserType(apiToken.UserType),
-		BaseUserType: apiToken.UserType,
-		IsEffective:  true,
+		UserID:             apiToken.UserID,
+		Username:           apiToken.Username,
+		UserType:           apiToken.UserType,
+		Level:              s.getLevelByUserType(apiToken.UserType),
+		BaseUserType:       apiToken.UserType,
+		IsEffective:        true,
+		APITokenID:         apiToken.ID,
+		APITokenPurpose:    apiToken.Purpose,
+		APITokenProviderID: apiToken.ProviderID,
 	}
 
 	// 如果有权限范围限制，记录到上下文中（供中间件使用）

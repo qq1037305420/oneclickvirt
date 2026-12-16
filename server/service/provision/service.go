@@ -39,6 +39,7 @@ var (
 type Actor struct {
 	OperatorID      uint
 	ProviderOwnerID uint // nonzero for a node-scoped operator
+	BoundProviderID uint // nonzero for a service token
 }
 
 type Input struct {
@@ -159,6 +160,9 @@ func (s *Service) available(actor Actor) error {
 }
 
 func verifyProvider(db *gorm.DB, actor Actor, id uint, lock bool) error {
+	if actor.BoundProviderID != 0 && actor.BoundProviderID != id {
+		return ErrNotFound
+	}
 	q := db.Model(&providerModel.Provider{}).Select("id").Where("id = ?", id)
 	if actor.ProviderOwnerID != 0 {
 		q = q.Where("owner_admin_id = ?", actor.ProviderOwnerID)
@@ -204,6 +208,9 @@ func (s *Service) Submit(ctx context.Context, actor Actor, input Input, idempote
 	in, keyHash, payloadHash, err := normalize(input, idempotencyKey)
 	if err != nil {
 		return Result{}, false, err
+	}
+	if actor.BoundProviderID != 0 && actor.BoundProviderID != in.ProviderID {
+		return Result{}, false, ErrNotFound
 	}
 	db := s.db.WithContext(ctx)
 	proposed := provisionModel.Request{
@@ -318,7 +325,11 @@ func (s *Service) get(ctx context.Context, actor Actor, filter string, value str
 	}
 	db := s.db.WithContext(ctx)
 	var row provisionModel.Request
-	if err := db.Where("operator_id = ?", actor.OperatorID).Where(filter, value).Take(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	q := db.Where("operator_id = ?", actor.OperatorID).Where(filter, value)
+	if actor.BoundProviderID != 0 {
+		q = q.Where("provider_id = ?", actor.BoundProviderID)
+	}
+	if err := q.Take(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return Result{}, ErrNotFound
 	} else if err != nil {
 		return Result{}, err
@@ -327,7 +338,7 @@ func (s *Service) get(ctx context.Context, actor Actor, filter string, value str
 }
 
 func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (Result, error) {
-	if actor.ProviderOwnerID != 0 {
+	if actor.ProviderOwnerID != 0 || actor.BoundProviderID != 0 {
 		if err := verifyProvider(db, actor, row.ProviderID, false); err != nil {
 			return Result{}, err
 		}

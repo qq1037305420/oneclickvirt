@@ -6,10 +6,35 @@ adds instance creation and reconciliation, a per-instance traffic quota, and
 a scoped browser console. It reuses the existing task queue, traffic meter
 and console relay instead of introducing parallel implementations.
 
-Use HTTPS with certificate verification and an operator bearer token. A
+Use HTTPS with certificate verification and a scoped Provision token for automation. A
 node-scoped administrator can provision only on nodes they own. The billing
 reference and request are visible only to the operator identity that submitted
 them, including when a token for that identity is rotated.
+
+## Service authentication
+
+An interactive administrator session can mint
+`POST /api/v1/provision-tokens` with `{"name":"mofang","providerId":12,"expireDays":30}`.
+The response contains the raw token once; the server stores its SHA-256 digest.
+Expiry is required (1–90 days). Use `GET /api/v1/provision-tokens` for metadata
+only, and `DELETE /api/v1/provision-tokens/{id}` to revoke a token. API tokens
+cannot create, list, or revoke service tokens using those management routes.
+To rotate an integration without losing its order lookup, use the same issuing
+operator and bound node.
+
+Send the token over HTTPS. The API accepts it only in an `Authorization: Bearer` header and only
+on specific Provision method/route pairs. It is not accepted by legacy admin
+APIs or console/SSH endpoints. A token cannot submit to another node or
+access orders for another node or operator by UUID or external reference.
+The transport check `GET /api/v1/provisions/ping` returns its assigned provider ID.
+Existing administrator and legacy token routes are unchanged.
+
+Provision routes for a completed order include `POST /{id}/power` (start/restart),
+`POST /{id}/stop`, `DELETE /{id}`, and `PUT /{id}/resources` (CPU, MiB for memory
+and disk, not rename/SSH/config fields), under `/api/v1/provisions`. The dedicated
+`GET /{id}/access` endpoint returns only the guest password to this node-bound
+billing token for the matched order, with `Cache-Control: no-store`.
+Do not include it in logs or browser responses.
 
 ## Submit
 
@@ -50,7 +75,7 @@ Content-Type: application/json
 - `billingManaged` defaults to true. At creation the instance gets a manual
   expiry ten years out, matching the billing module. With false it follows the
   node's normal expiry rules. The billing panel still owns renew/suspend/delete
-  policy. The Provision API never accepts or returns passwords.
+  policy. Order submission and status never accept or return passwords.
 
 A new request normally receives HTTP **202** and a `Location` header; an
 idempotent replay receives HTTP **200** with the current status. Both use body

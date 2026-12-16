@@ -15,6 +15,14 @@ func TestProvisionAddsOnlyItsOwnRouteFamily(t *testing.T) {
 	}
 	for _, key := range []string{
 		"POST /api/v1/provisions",
+		"GET /api/v1/provisions/ping",
+		"POST /api/v1/provision-tokens",
+		"GET /api/v1/provision-tokens",
+		"DELETE /api/v1/provision-tokens/:id",
+		"GET /api/v1/provisions/:provisionId/access",
+		"POST /api/v1/provisions/:provisionId/power",
+		"PUT /api/v1/provisions/:provisionId/resources",
+		"DELETE /api/v1/provisions/:provisionId",
 		"GET /api/v1/provisions/:provisionId",
 		"GET /api/v1/provisions/by-external-ref",
 		"GET /api/v1/provisions/:provisionId/traffic",
@@ -37,5 +45,4 @@ func TestProvisionAddsOnlyItsOwnRouteFamily(t *testing.T) {
 			t.Errorf("must not expose the retired route: %s", blocked)
 		}
 	}
-
 }

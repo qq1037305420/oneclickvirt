@@ -40,12 +40,14 @@ namespace {
         'provider_id', 'image', 'cpus', 'memory', 'disk', 'bandwidth', 'instance_type', 'network_type',
         'nat_limit', 'udp_enabled', 'traffic',
     ], 'configuration slots moved');
-    Client::$responses = [
-        ['code' => 200, 'data' => ['token' => 'unit-test-auth']],
-        ['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]],
-    ];
+    $raw = str_repeat('a', 64); // synthetic test credential
+    putenv('ONECLICKVIRT_TOKEN_3=' . $raw);
+    putenv('ONECLICKVIRT_ORIGIN_3=https://panel.example.test');
+    Client::$responses = [['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]]];
     check(oneclickvirt_CreateAccount($params)['status'] === 'success', 'async acceptance');
-    $req = Client::$requests[1];
+    check(count(Client::$requests) === 1, 'must not request a login token');
+    $req = Client::$requests[0];
+    check(($req[2]['headers']['Authorization'] ?? '') === 'Bearer ' . $raw, 'token truncated or omitted');
     check($req[1] === '/api/v1/provisions' && $req[2]['headers']['Idempotency-Key'] === 'mofang:3:841', 'wrong admission route or key');
     check($req[2]['json']['externalRef'] === 'mofang:3:841' && $req[2]['json']['trafficLimitMB'] === 102400, 'wrong quota/reference');
 
@@ -68,11 +70,19 @@ namespace {
     $insecure = array_replace($params, ['secure' => false]);
     check(oneclickvirt_Vnc($insecure)['status'] === 'error' && count(Client::$requests) === $before,
         'must reject plain HTTP before sending admin credentials');
-    Client::$responses = [$live, ['code' => 200, 'data' => ['limited' => false, 'overQuota' => true]]];
+    Client::$responses = [$live, ['code' => 409, 'errorCode' => 'TRAFFIC_LOCKED']];
     check(oneclickvirt_On($params)['status'] === 'error', 'start bypasses quota');
     Client::$responses = [$live, ['code' => 200]];
     check(oneclickvirt_SuspendAccount($params)['status'] === 'success', 'billing stop failed');
     $last = end(Client::$requests);
     check($last[1] === '/api/v1/provisions/billing-item/stop', 'billing stop must suppress automatic restart');
+    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
+    check(oneclickvirt_TestLink($params)['data']['server_status'] === 1, 'scoped credential ping failed');
+    $before = count(Client::$requests);
+    check(oneclickvirt_TestLink(array_replace($params, ['server_ip' => 'other.example.test']))['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'wrong origin received the credential');
+    putenv('ONECLICKVIRT_TOKEN_3');
+    check(oneclickvirt_TestLink(array_replace($params, ['server_password' => 'must-not-fallback']))['data']['server_status'] === 0
+        && count(Client::$requests) === $before, 'missing secret fell back to password login');
     echo "Mofang module tests passed\n";
 }

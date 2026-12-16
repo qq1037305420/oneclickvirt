@@ -23,4 +23,7 @@ type AuthContext struct {
 	IsEffective  bool     `json:"is_effective"`   // 权限是否有效
 	// TokensInvalidatedAt 用于检查 token 是否在用户级同步吹销之前签发
 	TokensInvalidatedAt *time.Time `json:"-"`
+	APITokenID          uint       `json:"-"`
+	APITokenPurpose     string     `json:"-"`
+	APITokenProviderID  uint       `json:"-"`
 }

@@ -156,6 +156,9 @@ func validateJWTTokenWithClaims(c *gin.Context) (*auth.AuthContext, *jwt.MapClai
 	// API Token优先级高于JWT，因为API Token格式更严格，不会误匹配JWT
 	if len(token) == 64 && isHexString(token) {
 		if authCtx, _, err := validateApiToken(token); err == nil {
+			if authCtx.APITokenPurpose != "" && !allowsProvisionAPIToken(c, token, authCtx) {
+				return nil, nil, common.NewError(common.CodeForbidden, "服务令牌不能访问该接口")
+			}
 			return authCtx, nil, nil // API Token验证成功，无需JWT claims
 		}
 		// API Token验证失败，继续尝试JWT
@@ -515,10 +518,15 @@ func validateApiToken(rawToken string) (*auth.AuthContext, *jwt.MapClaims, error
 		return nil, nil, err
 	}
 
-	// 检查Token权限范围限制
-	if apiToken != nil && apiToken.ScopeRestriction != "" {
-		// 将scopes信息存入context（后续可在业务逻辑中使用）
-		// 此处仅记录，不做路径级拦截（由具体handler决定）
+	// Re-check the live effective role. A role change invalidates a scoped
+	// credential instead of silently expanding its original role.
+	if authCtx.APITokenPurpose != "" {
+		permissions := auth2.PermissionService{}
+		live, err := permissions.GetUserEffectivePermission(authCtx.UserID)
+		if err != nil || live.EffectiveType != authCtx.UserType ||
+			(live.EffectiveType != "admin" && live.EffectiveType != "normal_admin") {
+			return nil, nil, common.NewError(common.CodeUnauthorized, "服务令牌所属管理员已失效")
+		}
 	}
 
 	// API Token 认证成功，记录使用日志

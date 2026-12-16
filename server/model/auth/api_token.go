@@ -8,6 +8,8 @@ import (
 
 // ApiToken 用户/管理员API访问令牌模型
 // 支持用户和管理员分别创建自己的API Token，用于通过API操作面板
+const APITokenPurposeProvision = "provision"
+
 type ApiToken struct {
 	ID        uint           `json:"id" gorm:"primarykey"`
 	CreatedAt time.Time      `json:"createdAt"`
@@ -15,9 +17,9 @@ type ApiToken struct {
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 
 	// 关联信息
-	UserID   uint   `json:"userId" gorm:"not null;index:idx_user_id"`        // 所属用户ID
-	Username string `json:"username" gorm:"size:64;not null"`                // 冗余字段，方便查询
-	UserType string `json:"userType" gorm:"size:16;not null;index:idx_type"` // 用户类型：user/normal_admin/admin
+	UserID   uint   `json:"userId" gorm:"not null;index:idx_api_tokens_user_id"`        // 所属用户ID
+	Username string `json:"username" gorm:"size:64;not null"`                           // 冗余字段，方便查询
+	UserType string `json:"userType" gorm:"size:16;not null;index:idx_api_tokens_type"` // 用户类型：user/normal_admin/admin
 
 	// Token信息
 	Name        string     `json:"name" gorm:"size:128;not null"`              // Token名称（用户自定义，便于识别）
@@ -31,9 +33,11 @@ type ApiToken struct {
 	// 限制Token可访问的API范围，逗号分隔的路径前缀
 	// 为空表示无限制（继承用户自身的权限）
 	ScopeRestriction string `json:"scopeRestriction" gorm:"size:512"`
+	Purpose          string `json:"purpose,omitempty" gorm:"size:24;not null;default:''"`
+	ProviderID       uint   `json:"providerId,omitempty" gorm:"not null;default:0"`
 
 	// 状态
-	Status int `json:"status" gorm:"default:1;index:idx_status"` // 1=启用，0=禁用
+	Status int `json:"status" gorm:"default:1;index:idx_api_tokens_status"` // 1=启用，0=禁用
 }
 
 // ApiTokenCreateRequest 创建API Token请求

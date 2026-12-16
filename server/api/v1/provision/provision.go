@@ -21,7 +21,7 @@ func operator(c *gin.Context) (service.Actor, bool) {
 		common.ResponseWithError(c, common.NewError(common.CodeForbidden, "Administrator access required."))
 		return service.Actor{}, false
 	}
-	return service.Actor{OperatorID: auth.UserID, ProviderOwnerID: middleware.GetOwnerAdminID(c)}, true
+	return service.Actor{OperatorID: auth.UserID, ProviderOwnerID: middleware.GetOwnerAdminID(c), BoundProviderID: auth.APITokenProviderID}, true
 }
 
 func writeError(c *gin.Context, err error) {
@@ -34,6 +34,8 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusConflict, "PROVISION_CONFLICT", "This externalRef or key is already in use. Look up the original request."
 	case errors.Is(err, service.ErrNotFound):
 		status, code, msg = http.StatusNotFound, "PROVISION_NOT_FOUND", "Provision or provider not found."
+	case errors.Is(err, service.ErrTrafficLocked):
+		status, code, msg = http.StatusConflict, "TRAFFIC_LOCKED", err.Error()
 	case errors.Is(err, service.ErrInstanceNotReady):
 		status, code, msg = http.StatusConflict, "INSTANCE_NOT_READY", err.Error()
 	case errors.Is(err, service.ErrMeteringDisabled):
