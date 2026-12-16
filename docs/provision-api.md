@@ -107,7 +107,7 @@ idempotent replay receives HTTP **200** with the current status. Both use body
 | --- | --- |
 | `queued`, `running` | Keep waiting. Do not submit a second request. Respect `Retry-After` (3 seconds) for immediate polling; cron may check less often. |
 | `succeeded` | Save `data.instanceId` to `dcimid` first. Use `data.instance` for IP addresses, SSH host/port, username and expiry. Later operations should use the numeric ID. |
-| `failed`, `cancelled` | Mark the host pending/manual review and notify once. See `data.error.code` and the admin task ID. A deliberate replacement needs a new reference and key after reconciliation. |
+| `failed`, `cancelled` | Mark the host pending/manual review and add one order note for the terminal task. See `data.error.code` and the admin task ID. A deliberate replacement needs a new reference and key after reconciliation. |
 | `unknown`, HTTP 404, network error | Do not mark the host failed or create a replacement automatically. Inspect the original submission; retry an ambiguous POST only with the original reference, key and body. |
 
 A successful operation remains successful if its instance is deleted later;

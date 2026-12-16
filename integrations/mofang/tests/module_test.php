@@ -28,14 +28,36 @@ namespace think {
     final class Db {
         public static $hashById = [];
         public static $lastRead = [];
+        public static $hostRows = [];
+        public static $updates = 0;
         public static function name($table) {
             return new class($table) {
                 private $table;
                 private $filters = [];
                 public function __construct($table) { $this->table = $table; }
-                public function where($field, $value) {
-                    $this->filters[$field] = $value;
+                public function where($field, $op = null, $value = null) {
+                    if (is_callable($field)) {
+                        return $this;
+                    }
+                    $this->filters[$field] = func_num_args() === 3 ? $value : $op;
                     return $this;
+                }
+                public function whereNull($field) {
+                    $this->filters[$field] = null;
+                    return $this;
+                }
+                // Model the compare-and-swap on an unprovisioned order.
+                public function update($fields) {
+                    $id = $this->filters['id'];
+                    $row = Db::$hostRows[$id] ?? null;
+                    if ($this->table !== 'host' || !$row || $row['serverid'] !== $this->filters['serverid'] ||
+                        !in_array($row['domainstatus'], $this->filters['domainstatus'], true) ||
+                        !empty($row['dcimid']) || $row['notes'] !== $this->filters['notes']) {
+                        return 0;
+                    }
+                    Db::$hostRows[$id] = array_replace($row, $fields);
+                    Db::$updates++;
+                    return 1;
                 }
                 public function value($field) {
                     Db::$lastRead = [$this->table, $this->filters, $field];
@@ -119,5 +141,31 @@ namespace {
         && count(Client::$requests) === $before, 'must not read another server or fall back to password');
     check(oneclickvirt_TestLink(array_replace($params, ['server_hash' => substr($raw, 0, 32)]))['data']['server_status'] === 0
         && count(Client::$requests) === $before, 'truncated hash field was accepted');
+    $pendingRow = ['hostid' => 841, 'serverid' => 3, 'dcimid' => 0, 'domainstatus' => 'Active', 'notes' => 'operator note'];
+    \think\Db::$hostRows[841] = $pendingRow;
+    $before = count(Client::$requests);
+    foreach ([
+        ['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]],
+        ['code' => 200, 'data' => ['status' => 'running', 'taskId' => 4]],
+        ['code' => 404],
+        ['code' => 503],
+        ['code' => 200, 'data' => ['status' => 'unknown', 'taskId' => 4]],
+    ] as $response) {
+        oneclickvirt_noteTerminalFailure($pendingRow, $response);
+        oneclickvirt_noteTerminalFailure($pendingRow, $response);
+    }
+    check(\think\Db::$updates === 0, 'ambiguous or pending order was marked failed');
+    $failed = ['code' => 200, 'data' => ['status' => 'failed', 'taskId' => 4]];
+    oneclickvirt_noteTerminalFailure($pendingRow, $failed);
+    oneclickvirt_noteTerminalFailure($pendingRow, $failed); // stale concurrent scan
+    oneclickvirt_noteTerminalFailure(\think\Db::$hostRows[841], $failed); // next fresh scan
+    $row = \think\Db::$hostRows[841];
+    check(\think\Db::$updates === 1 && $row['domainstatus'] === 'Pending' &&
+        substr_count($row['notes'], '[OneClickVirt #4]') === 1 &&
+        strpos($row['notes'], 'operator note') === 0, 'must record exactly one failure without losing the order note');
+    $cancelled = ['code' => 200, 'data' => ['status' => 'cancelled', 'taskId' => 5]];
+    oneclickvirt_noteTerminalFailure($row, $cancelled);
+    check(\think\Db::$updates === 2 && strpos(\think\Db::$hostRows[841]['notes'], '开通已取消') !== false &&
+        count(Client::$requests) === $before, 'cancellation should become a note, not a replacement request');
     echo "Mofang module tests passed\n";
 }

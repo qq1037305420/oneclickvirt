@@ -208,13 +208,44 @@ function oneclickvirt_Sync($params)
     return oneclickvirt_syncResult($params, oneclickvirt_provision($params));
 }
 
+function oneclickvirt_noteTerminalFailure($row, $res)
+{
+    $status = $res['data']['status'] ?? '';
+    $task = (int) ($res['data']['taskId'] ?? 0);
+    if (!oneclickvirt_ok($res) || $task < 1 || !in_array($status, ['failed', 'cancelled'], true)) {
+        return;
+    }
+    $prior = $row['notes'] ?? null;
+    $marker = '[OneClickVirt #' . $task . ']';
+    if (strpos((string) $prior, $marker) !== false) {
+        return;
+    }
+    $next = rtrim((string) $prior);
+    if ($next !== '') {
+        $next .= "\n";
+    }
+    $next .= $marker . ($status === 'failed' ? ' 开通失败' : ' 开通已取消') . '，请在 OneClickVirt 后台核对任务。';
+    $host = Db::name('host')->where('id', (int) $row['hostid'])
+        ->where('serverid', (int) $row['serverid'])
+        ->where('domainstatus', 'in', ['Pending', 'Active'])
+        ->where(function ($q) { $q->where('dcimid', 0)->whereOr('dcimid', 'null'); });
+    // Compare the original note as well, so concurrent cron runs cannot
+    // append the same failure twice or overwrite an operator's new note.
+    if ($prior === null) {
+        $host->whereNull('notes');
+    } else {
+        $host->where('notes', '=', $prior);
+    }
+    $host->update(['domainstatus' => 'Pending', 'notes' => $next]);
+}
+
 function oneclickvirt_FiveMinuteCron()
 {
     // Cursor paging prevents the first pending orders from starving the rest.
     $cursor = 0;
     do {
         $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
-            ->field('a.id hostid, a.serverid, c.ip_address server_ip, c.port, c.secure, c.hash server_hash')
+            ->field('a.id hostid, a.serverid, a.notes, c.ip_address server_ip, c.port, c.secure, c.hash server_hash')
             ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active'])
             ->where('a.id', '>', $cursor)
             ->where(function ($q) { $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null'); })
@@ -225,9 +256,9 @@ function oneclickvirt_FiveMinuteCron()
                 $res = oneclickvirt_provision($row);
                 if (oneclickvirt_live($res)) {
                     oneclickvirt_syncResult($row, $res);
+                } else {
+                    oneclickvirt_noteTerminalFailure($row, $res);
                 }
-                // Queued, missing, unreachable and failed are not interchangeable.
-                // A failed admitted task remains inspectable in the admin panel.
             } catch (\Exception $e) {
                 // Retry on the next cron; never stop, start or replace an instance here.
                 continue;
