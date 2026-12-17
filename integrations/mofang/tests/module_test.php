@@ -311,6 +311,18 @@ namespace {
         && strpos(json_encode($shown), 'never-render-admin-auth') === false && \think\Db::$updates === $before
         && end(Client::$requests)[2]['query'] === ['providerId'=>9,'domain'=>'test-841'],
         'actual node must be used only for display, including confirmed guest password and traffic');
+    foreach (['running'=>'on', 'stopped'=>'off'] as $state => $expected) {
+        $statusGuest = $actualNode;
+        $statusGuest['data']['status'] = $state;
+        Client::$responses = [$statusGuest];
+        $calls = count(Client::$requests);
+        $status = oneclickvirt_Status($params);
+        check($status['status'] === 'success' && $status['data']['status'] === $expected
+            && count(Client::$requests) === $calls + 1 && end(Client::$requests)[1] === '/api/v1/admin/instances/42'
+            && strpos(json_encode($status), 'known-guest-password') === false
+            && \think\Db::$updates === $before,
+            'product status must show the actual bound instance state despite stale product node config');
+    }
     Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
     check(oneclickvirt_natlist($params)['status'] === 'error'
         && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],

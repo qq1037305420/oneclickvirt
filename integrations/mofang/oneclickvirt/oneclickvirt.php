@@ -809,7 +809,7 @@ function oneclickvirt_TerminateAccount($params)
 
 function oneclickvirt_Status($params)
 {
-    $bound = oneclickvirt_boundInstance($params, false, true);
+    $bound = oneclickvirt_boundInstance($params, false, true, true);
     if ($bound !== null && oneclickvirt_ok($bound)) {
         $power = $bound['data']['status'] ?? '';
         $status = $power === 'running' ? 'on' : ($power === 'stopped' ? 'off' : 'unknown');
