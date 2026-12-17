@@ -91,8 +91,12 @@ function oneclickvirt_login($client, $params, $origin)
 
 function oneclickvirt_request($params, $method, $path, $options = [])
 {
-    if (!preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
-        return ['code' => 403, 'msg' => '魔方模块只能调用 Provision 接口。'];
+    $instanceRead = $method === 'GET' && (
+        preg_match('~^/api/v1/admin/instances/[1-9][0-9]*$~D', $path) ||
+        $path === '/api/v1/admin/traffic/instances'
+    );
+    if (!$instanceRead && !preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
+        return ['code' => 403, 'msg' => '魔方模块不允许调用此接口。'];
     }
     try {
         $origin = oneclickvirt_origin($params);
@@ -205,6 +209,61 @@ function oneclickvirt_provision($params)
     return oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-external-ref', [
         'query' => ['externalRef' => $ref],
     ]);
+}
+
+// dcimid is the OneClickVirt instance primary key saved after initial sync.
+// Use the server-side order row, never an ID supplied by the customer.
+function oneclickvirt_boundInstance($params, $includeGuestPassword = false)
+{
+    $host = (int) ($params['hostid'] ?? 0);
+    $server = oneclickvirt_serverId($params);
+    $provider = (int) ($params['configoptions']['provider_id'] ?? 0);
+    if ($host < 1 || $server < 1 || $provider < 1) {
+        return null;
+    }
+    $row = Db::name('host')->where('id', $host)->where('serverid', $server)
+        ->field('dcimid,domainstatus')->find();
+    $id = (int) ($row['dcimid'] ?? 0);
+    if ($id < 1) {
+        return null;
+    }
+    $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
+    if (!oneclickvirt_ok($result)) {
+        return $result;
+    }
+    $instance = $result['data'] ?? [];
+    if ((int) ($instance['id'] ?? 0) !== $id || (int) ($instance['providerId'] ?? 0) !== $provider) {
+        return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
+    }
+    // Never send administrator or node credentials back to Magic Finance clients.
+    // The existing guest password is displayed only for an active order.
+    $instance = array_intersect_key($instance, array_fill_keys([
+        'id', 'name', 'status', 'publicIP', 'privateIP', 'publicIPv6', 'ipv6Address',
+        'networkType', 'sshPort', 'username', 'maxTraffic',
+    ], true)) + ['guestPassword' => $includeGuestPassword && ($row['domainstatus'] ?? '') === 'Active'
+        && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
+    return ['code' => 200, 'data' => $instance];
+}
+
+function oneclickvirt_boundTraffic($params, $instance)
+{
+    $name = $instance['name'] ?? '';
+    if ($name === '') {
+        return [];
+    }
+    $res = oneclickvirt_request($params, 'GET', '/api/v1/admin/traffic/instances', [
+        'query' => ['name' => $name, 'page' => 1, 'pageSize' => 100],
+    ]);
+    if (oneclickvirt_ok($res)) {
+        foreach ($res['data']['list'] ?? [] as $row) {
+            // Name narrows the existing list API; only the bound instance ID authorizes selection.
+            if ((int) ($row['id'] ?? 0) === (int) $instance['id']) {
+                $row['remainingMB'] = isset($row['usedMB'], $row['limitMB']) ? max(0, $row['limitMB'] - $row['usedMB']) : null;
+                return $row;
+            }
+        }
+    }
+    return ['limitMB' => $instance['maxTraffic'] ?? null];
 }
 
 function oneclickvirt_quota($params)
@@ -493,6 +552,15 @@ function oneclickvirt_TerminateAccount($params)
 
 function oneclickvirt_Status($params)
 {
+    $bound = oneclickvirt_boundInstance($params);
+    if ($bound !== null && oneclickvirt_ok($bound)) {
+        $power = $bound['data']['status'] ?? '';
+        $status = $power === 'running' ? 'on' : ($power === 'stopped' ? 'off' : 'unknown');
+        return ['status' => 'success', 'data' => ['status' => $status, 'des' => oneclickvirt_statusText($power)]];
+    }
+    if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
+        return oneclickvirt_reply(false, $bound['msg']);
+    }
     $res = oneclickvirt_provision($params);
     if (!oneclickvirt_ok($res)) {
         return oneclickvirt_reply(false, oneclickvirt_message($res, '无法查询开通状态。'));
@@ -541,11 +609,19 @@ function oneclickvirt_ChangePackage($params)
 
 function oneclickvirt_Vnc($params)
 {
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '实例尚未就绪。');
+    $bound = oneclickvirt_boundInstance($params);
+    if ($bound !== null && oneclickvirt_ok($bound)) {
+        $id = (int) $bound['data']['id'];
+    } else {
+        if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
+            return oneclickvirt_reply(false, $bound['msg']);
+        }
+        $res = oneclickvirt_provision($params);
+        if (!oneclickvirt_live($res)) {
+            return oneclickvirt_reply(false, '实例尚未就绪。');
+        }
+        $id = (int) $res['data']['instanceId'];
     }
-    $id = (int) $res['data']['instanceId'];
     // This is a navigation hint only. The API identity never becomes a
     // browser session, and the panel still checks the operator's own account.
     return ['status' => 'success', 'msg' => '请使用自己的 OneClickVirt 管理员账号打开控制台',
@@ -663,6 +739,16 @@ function oneclickvirt_modifypass($params)
 
 function oneclickvirt_getinfo($params)
 {
+    $bound = oneclickvirt_boundInstance($params, true);
+    if ($bound !== null && oneclickvirt_ok($bound)) {
+        $vm = $bound['data'];
+        return oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm), $vm['guestPassword']);
+    }
+    if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
+        return oneclickvirt_reply(false, $bound['msg']);
+    }
+    // Pending orders and orders being reinstalled may not have a current bound
+    // instance yet. Only that path needs the provisioning record.
     $res = oneclickvirt_provision($params);
     if (!oneclickvirt_live($res)) {
         if ((int) ($res['code'] ?? 0) === 404) {
@@ -670,19 +756,29 @@ function oneclickvirt_getinfo($params)
         }
         return oneclickvirt_reply(false, oneclickvirt_message($res, '实例未就绪。'));
     }
-    $vm = $res['data']['instance'];
     $base = '/api/v1/provisions/' . $res['data']['provisionId'];
     $traffic = oneclickvirt_request($params, 'GET', $base . '/traffic')['data'] ?? [];
-    $used = $traffic['usedMB'] ?? null;
-    $limit = $traffic['limitMB'] ?? null;
-    $trafficText = $used === null ? '暂无流量计量数据' : sprintf('已用 %.2f GiB', $used / 1024);
-    if ($limit !== null) {
-        $trafficText .= $limit == 0 ? ' / 不限' : sprintf(' / %.2f GiB，剩余 %.2f GiB', $limit / 1024, ($traffic['remainingMB'] ?? 0) / 1024);
-    }
     $password = '';
     if (($params['domainstatus'] ?? '') === 'Active') {
         $access = oneclickvirt_request($params, 'GET', $base . '/access');
         if (oneclickvirt_ok($access)) { $password = (string) ($access['data']['password'] ?? ''); }
+    }
+    return oneclickvirt_instanceInfo($res['data']['instance'], $traffic, $password);
+}
+
+function oneclickvirt_instanceInfo($vm, $traffic, $password)
+{
+    $used = $traffic['usedMB'] ?? null;
+    $limit = $traffic['limitMB'] ?? null;
+    $trafficText = $used === null ? '暂无流量计量数据' : sprintf('已用 %.2f GiB', $used / 1024);
+    if ($limit !== null) {
+        if ($limit == 0) {
+            $trafficText .= ' / 不限';
+        } elseif (isset($traffic['remainingMB'])) {
+            $trafficText .= sprintf(' / %.2f GiB，剩余 %.2f GiB', $limit / 1024, $traffic['remainingMB'] / 1024);
+        } else {
+            $trafficText .= sprintf(' / 配额 %.2f GiB', $limit / 1024);
+        }
     }
     return oneclickvirt_reply(true, '实例信息已读取。') + ['data' => [
         'instance_name' => (string) ($vm['name'] ?? ''), 'status_text' => oneclickvirt_statusText($vm['status'] ?? ''),
