@@ -29,6 +29,22 @@ type postgresLongTextDialector struct {
 	gorm.Dialector
 }
 
+var _ gorm.SavePointerDialectorInterface = postgresLongTextDialector{}
+
+// Embedding gorm.Dialector only promotes methods on that interface, so the
+// wrapped PostgreSQL driver's savepoint support has to be exposed explicitly.
+func (d postgresLongTextDialector) SavePoint(tx *gorm.DB, name string) error {
+	return tx.Exec("SAVEPOINT " + postgresSavepointIdentifier(name)).Error
+}
+
+func (d postgresLongTextDialector) RollbackTo(tx *gorm.DB, name string) error {
+	return tx.Exec("ROLLBACK TO SAVEPOINT " + postgresSavepointIdentifier(name)).Error
+}
+
+func postgresSavepointIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 func (d postgresLongTextDialector) DataTypeOf(field *schema.Field) string {
 	if strings.EqualFold(string(field.DataType), "longtext") {
 		return "text"

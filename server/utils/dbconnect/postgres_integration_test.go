@@ -38,8 +38,8 @@ func livePostgresSettings(t *testing.T) config.MysqlConfig {
 	return config.MysqlConfig{
 		Type: "postgres", Path: host, Port: port,
 		Dbname: "ocv_dbcompat", Username: "postgres",
-		Password: os.Getenv("OCV_TEST_POSTGRES_PASSWORD"),
-		Config: dbconnect.DefaultPostgresParams,
+		Password:   os.Getenv("OCV_TEST_POSTGRES_PASSWORD"),
+		Config:     dbconnect.DefaultPostgresParams,
 		AutoCreate: true, MaxIdleConns: 3, MaxOpenConns: 7, MaxLifetime: 73,
 	}
 }
@@ -174,5 +174,57 @@ func TestPostgreSQLConnectionAndDialectUpsert(t *testing.T) {
 	}
 	if err := db.Exec("DROP TABLE compatibility_probe").Error; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPostgreSQLImportSavepointKeepsGoodInstances(t *testing.T) {
+	ctx := context.Background()
+	db, _, err := dbconnect.Open(ctx, livePostgresSettings(t), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePostgresDB(t, db)
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("CREATE TEMP TABLE ocv_import_probe (id integer PRIMARY KEY, name text NOT NULL) ON COMMIT DROP").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO ocv_import_probe VALUES (1, 'first-instance')").Error; err != nil {
+			return err
+		}
+		const savepoint = "instance_import_1"
+		if err := tx.SavePoint(savepoint).Error; err != nil {
+			return err
+		}
+		// Simulate an instance and its auxiliary data: after the instance row
+		// is written, an auxiliary uniqueness violation aborts this item.
+		if err := tx.Exec("INSERT INTO ocv_import_probe VALUES (2, 'failed-instance')").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO ocv_import_probe VALUES (1, 'conflicting-auxiliary-row')").Error; err == nil {
+			t.Fatal("expected PostgreSQL to abort the current savepoint")
+		}
+		if err := tx.RollbackTo(savepoint).Error; err != nil {
+			return err
+		}
+		if err := tx.SavePoint("instance_import_2").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO ocv_import_probe VALUES (3, 'last-instance')").Error; err != nil {
+			return err
+		}
+		var ids []int
+		if err := tx.Table("ocv_import_probe").Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) != 2 || ids[0] != 1 || ids[1] != 3 {
+			t.Fatalf("savepoint did not preserve the successful instances: %v", ids)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("PostgreSQL import savepoint workflow: %v", err)
 	}
 }
