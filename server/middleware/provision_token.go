@@ -25,6 +25,8 @@ func allowsProvisionAPIToken(c *gin.Context, raw string, actor *auth.AuthContext
 		http.MethodPost + " /api/v1/provisions/:provisionId/power",
 		http.MethodDelete + " /api/v1/provisions/:provisionId",
 		http.MethodPut + " /api/v1/provisions/:provisionId/resources",
+		http.MethodPost + " /api/v1/provisions/:provisionId/password-reset",
+		http.MethodGet + " /api/v1/provisions/:provisionId/password-reset/:taskId",
 		http.MethodGet + " /api/v1/provisions/:provisionId/access":
 		return true
 	}

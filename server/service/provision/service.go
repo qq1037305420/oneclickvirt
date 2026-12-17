@@ -93,18 +93,20 @@ type Result struct {
 }
 
 type Service struct {
-	db      *gorm.DB
-	prepare func(adminModel.CreateInstanceRequest, uint) (*instance.PreparedCreate, error)
-	enqueue func(*gorm.DB, uint, string, int) (*adminModel.Task, error)
-	notify  func()
+	db            *gorm.DB
+	prepare       func(adminModel.CreateInstanceRequest, uint) (*instance.PreparedCreate, error)
+	enqueue       func(*gorm.DB, uint, string, int) (*adminModel.Task, error)
+	notify        func()
+	queuePassword func(context.Context, *gorm.DB, task.BillingPasswordTask, string) (adminModel.Task, bool, error)
 }
 
 func NewService() *Service {
 	queue := task.GetTaskService()
 	return &Service{
-		db:      global.APP_DB,
-		prepare: instance.NewService(queue).PrepareCreate,
-		enqueue: queue.EnqueueProvisionInTx,
+		db:            global.APP_DB,
+		prepare:       instance.NewService(queue).PrepareCreate,
+		enqueue:       queue.EnqueueProvisionInTx,
+		queuePassword: queue.QueueBillingPassword,
 		notify: func() {
 			if global.APP_SCHEDULER != nil {
 				global.APP_SCHEDULER.TriggerTaskProcessing()

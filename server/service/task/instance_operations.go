@@ -719,11 +719,10 @@ func (s *TaskService) executeResetPasswordTask(ctx context.Context, task *adminM
 	s.updateTaskProgress(task.ID, 5, "step.parseTaskData")
 
 	// 解析任务数据
-	var taskReq adminModel.ResetPasswordTaskRequest
+	var taskReq BillingPasswordTask
 	if err := json.Unmarshal([]byte(task.TaskData), &taskReq); err != nil {
 		global.APP_LOG.Error("解析重置密码任务数据失败",
 			zap.Uint("taskId", task.ID),
-			zap.String("taskData", task.TaskData),
 			zap.Error(err))
 		return fmt.Errorf("解析任务数据失败: %v", err)
 	}
@@ -751,6 +750,10 @@ func (s *TaskService) executeResetPasswordTask(ctx context.Context, task *adminM
 	// 检查实例状态
 	if instance.Status != "running" {
 		return fmt.Errorf("只有运行中的实例才能重置密码")
+	}
+
+	if taskReq.ProvisionID != "" {
+		return s.runBillingPassword(ctx, task, instance, taskReq)
 	}
 
 	// 更新进度 (35%)

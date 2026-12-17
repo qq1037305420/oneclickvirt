@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -34,7 +35,9 @@ func LoggerMiddleware() gin.HandlerFunc {
 		// 读取请求体（限制 1MB，防止内存暴增；读完后重置 Body 供后续 handler 使用）
 		const maxBodySize = 1 << 20 // 1 MB
 		var body []byte
-		if c.Request.Body != nil && c.Request.ContentLength < maxBodySize {
+		// Never capture the billing credential body, even for malformed JSON.
+		secretBody := c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/provisions/:provisionId/password-reset"
+		if !secretBody && c.Request.Body != nil && c.Request.ContentLength < maxBodySize {
 			body, _ = io.ReadAll(io.LimitReader(c.Request.Body, maxBodySize))
 			c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
 		}

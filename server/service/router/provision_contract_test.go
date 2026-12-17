@@ -20,6 +20,8 @@ func TestProvisionAddsOnlyItsOwnRouteFamily(t *testing.T) {
 		"GET /api/v1/provision-tokens",
 		"DELETE /api/v1/provision-tokens/:id",
 		"GET /api/v1/provisions/:provisionId/access",
+		"POST /api/v1/provisions/:provisionId/password-reset",
+		"GET /api/v1/provisions/:provisionId/password-reset/:taskId",
 		"POST /api/v1/provisions/:provisionId/power",
 		"PUT /api/v1/provisions/:provisionId/resources",
 		"DELETE /api/v1/provisions/:provisionId",

@@ -46,8 +46,7 @@
   PHP 不再轮询实例列表、不按名称认领实例，也不维护另一套超额处理。
   旧 `oneclickvirt_trafficSweep` 不应再从魔方 cron 单独调用。
 - 保留原来 11 个商品配置槽位。这个精简模块提供开通、查询、同步、开关机、
-  暂停、解封、续费、删除、套餐更新和控制台。不迁移旧的 NAT/反代自助页、
-  节点命令改密或会换实例 ID 的重装流程，相关操作留在 OneClickVirt 管理面板。
+  暂停、解封、续费、删除、套餐更新、重置密码和控制台。不迁移旧的 NAT/反代自助页或会换实例 ID 的重装流程。
   客户机密码由实例生成，只从受此订单和节点限制的独立 `/access` 接口取回，
   写入魔方原有的客户机密码字段；开通状态、控制台链接和日志不会带密码。
 - 财务模块的 API 鉴权只用于 PHP 到 OneClickVirt 的 HTTPS 请求。VNC 链接
@@ -64,3 +63,15 @@
 php -l oneclickvirt.php
 php integrations/mofang/tests/module_test.php
 ```
+
+## 重置实例密码
+
+- 魔方调标准服务器模块入口 `oneclickvirt_CrackPassword($params, $new_pass)`，
+  不在 `AllowFunction` 里另注册。参数是实例的新登录密码，不是服务器配置里的 Hash。
+  用已经同步到订单、正在运行的实例试。是否能改密取决于节点已有的改密能力。
+- 新增 `POST /api/v1/provisions/{provisionId}/password-reset`（JSON 字段 `password`）
+  和 `GET /api/v1/provisions/{provisionId}/password-reset/{taskId}`。只接受对应
+  操作员和节点签发的 Provision Token。排队返回 HTTP 202；状态响应不含密码。
+- 不重装、不换实例 ID。魔方短暂查状态，确认成功且仍是当前密码后才加密写入。
+  等待超时不代表失败，也不会写入密码。稍后点「同步状态」，或用同一密码重试。
+  密码支持 8–64 个 ASCII 字符：英文字母、数字和 `!@#%^*_.+=?~-`。

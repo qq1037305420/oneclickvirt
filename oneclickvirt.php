@@ -299,6 +299,89 @@ function oneclickvirt_SuspendAccount($params) { return oneclickvirt_Off($params)
 function oneclickvirt_UnsuspendAccount($params) { return oneclickvirt_On($params); }
 function oneclickvirt_Renew($params) { return oneclickvirt_reply(true, '计费续费已处理。'); }
 
+// Standard Magic Finance server-module callback; the requested guest password
+// comes as a second argument, not from the server's Hash or Password fields.
+function oneclickvirt_CrackPassword($params, $new_pass)
+{
+    if (!is_string($new_pass) || !preg_match('/^[A-Za-z0-9!@#%^*_.+=?~\x2d]{8,64}$/D', $new_pass)) {
+        return oneclickvirt_reply(false, '密码须为 8–64 位，可用英数字及 !@#%^*_.+=?~-。');
+    }
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '实例尚未就绪，或当前无法确认实例。');
+    }
+    $order = (int) ($params['hostid'] ?? 0);
+    $server = oneclickvirt_serverId($params);
+    $instance = (int) $res['data']['instanceId'];
+    $row = static function () use ($order, $server, $instance) {
+        return Db::name('host')->where('id', $order)->where('serverid', $server)->where('dcimid', $instance);
+    };
+    try {
+        $host = $row()->field('id,password')->find();
+        if (!$host) {
+            return oneclickvirt_reply(false, '请先同步魔方订单的实例信息。');
+        }
+        $base = '/api/v1/provisions/' . $res['data']['provisionId'];
+        $path = $base . '/password-reset';
+        $result = oneclickvirt_request($params, 'POST', $path, ['json' => ['password' => $new_pass]]);
+        if (!oneclickvirt_ok($result)) {
+            $messages = [
+                'PASSWORD_RESET_BUSY' => '实例须处于运行状态，且没有其他操作正在执行。',
+                'INSTANCE_NOT_READY' => '实例尚未就绪。',
+                'INVALID_PROVISION' => '新密码不符合要求。',
+            ];
+            return oneclickvirt_reply(false, $messages[$result['errorCode'] ?? ''] ??
+                '重置密码未确认，请检查任务状态，或稍后用同一密码重试。');
+        }
+        $job = (int) ($result['data']['taskId'] ?? 0);
+        $state = $result['data']['status'] ?? 'unknown';
+        // The platform callback expects success/error, not HTTP 202. Poll
+        // briefly; an unconfirmed operation must not overwrite host.password.
+        $deadline = microtime(true) + 18;
+        while ($job > 0 && in_array($state, ['queued', 'running'], true) && microtime(true) < $deadline) {
+            $result = oneclickvirt_request($params, 'GET', $path . '/' . $job, ['timeout' => 3, 'connect_timeout' => 2]);
+            $state = oneclickvirt_ok($result) ? ($result['data']['status'] ?? 'unknown') : 'unknown';
+            if (in_array($state, ['queued', 'running'], true)) {
+                usleep(750000);
+            }
+        }
+        if ($state !== 'succeeded') {
+            if (in_array($state, ['failed', 'cancelled'], true)) {
+                return oneclickvirt_reply(false, '重置密码任务未成功，请在 OneClickVirt 后台核对任务 #' . $job . '。');
+            }
+            return oneclickvirt_reply(false, '重置密码尚未确认。请稍后同步，或用同一密码重试。');
+        }
+
+        // A newer operation could have finished while PHP was polling. Only
+        // copy the currently effective credential, and avoid racing a
+        // concurrent Mofang update to this same order.
+        $detail = oneclickvirt_request($params, 'GET', $base . '/access', ['timeout' => 4, 'connect_timeout' => 2]);
+        $current = $detail['data']['password'] ?? null;
+        if (!oneclickvirt_ok($detail) || !is_string($current) || !hash_equals($new_pass, $current)) {
+            return oneclickvirt_reply(false, '当前密码无法确认，请同步实例信息。');
+        }
+        $old = $host['password'] ?? null;
+        if (is_string($old) && $old !== '' && hash_equals($new_pass, (string) cmf_decrypt($old))) {
+            return oneclickvirt_reply(true, '密码已重置。');
+        }
+        $update = $row();
+        if ($old === null) {
+            $update->whereNull('password');
+        } else {
+            $update->where('password', '=', $old);
+        }
+        if ($update->update(['password' => cmf_encrypt($new_pass)]) !== 1) {
+            $saved = $row()->value('password');
+            if (!is_string($saved) || !hash_equals($new_pass, (string) cmf_decrypt($saved))) {
+                return oneclickvirt_reply(false, '节点已改密，但魔方保存未确认，请同步实例信息。');
+            }
+        }
+        return oneclickvirt_reply(true, '密码已重置。');
+    } catch (\Exception $e) {
+        return oneclickvirt_reply(false, '重置或同步未确认，请在 OneClickVirt 后台核对。');
+    }
+}
+
 function oneclickvirt_TerminateAccount($params)
 {
     $res = oneclickvirt_provision($params);

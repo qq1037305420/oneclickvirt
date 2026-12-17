@@ -36,6 +36,8 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusNotFound, "PROVISION_NOT_FOUND", "Provision or provider not found."
 	case errors.Is(err, service.ErrTrafficLocked):
 		status, code, msg = http.StatusConflict, "TRAFFIC_LOCKED", err.Error()
+	case errors.Is(err, service.ErrPasswordResetBusy):
+		status, code, msg = http.StatusConflict, "PASSWORD_RESET_BUSY", err.Error()
 	case errors.Is(err, service.ErrInstanceNotReady):
 		status, code, msg = http.StatusConflict, "INSTANCE_NOT_READY", err.Error()
 	case errors.Is(err, service.ErrMeteringDisabled):

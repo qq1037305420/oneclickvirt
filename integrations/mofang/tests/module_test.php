@@ -46,13 +46,23 @@ namespace think {
                     $this->filters[$field] = null;
                     return $this;
                 }
-                // Model the compare-and-swap on an unprovisioned order.
+                public function field($fields) { return $this; }
+                public function find() {
+                    if ($this->table !== 'host') { return null; }
+                    $row = Db::$hostRows[$this->filters['id']] ?? null;
+                    foreach ($this->filters as $field => $value) {
+                        if ($field === 'id') { continue; }
+                        $actual = $row[$field] ?? null;
+                        if (is_array($value) ? !in_array($actual, $value, true) : $actual !== $value) {
+                            return null;
+                        }
+                    }
+                    return $row;
+                }
                 public function update($fields) {
                     $id = $this->filters['id'];
-                    $row = Db::$hostRows[$id] ?? null;
-                    if ($this->table !== 'host' || !$row || $row['serverid'] !== $this->filters['serverid'] ||
-                        !in_array($row['domainstatus'], $this->filters['domainstatus'], true) ||
-                        !empty($row['dcimid']) || $row['notes'] !== $this->filters['notes']) {
+                    $row = $this->find();
+                    if (!$row || (isset($fields['notes']) && !empty($row['dcimid']))) {
                         return 0;
                     }
                     Db::$hostRows[$id] = array_replace($row, $fields);
@@ -61,6 +71,9 @@ namespace think {
                 }
                 public function value($field) {
                     Db::$lastRead = [$this->table, $this->filters, $field];
+                    if ($this->table === 'host') {
+                        return $this->find()[$field] ?? null;
+                    }
                     return Db::$hashById[$this->filters['id']] ?? null;
                 }
             };
@@ -71,6 +84,9 @@ namespace think {
 namespace {
     use GuzzleHttp\Client;
     require dirname(__DIR__, 3) . '/oneclickvirt.php';
+
+    function cmf_encrypt($s) { return 'test-cipher:' . base64_encode($s); }
+    function cmf_decrypt($s) { return base64_decode(substr($s, strlen('test-cipher:'))); }
 
     function check($condition, $msg) {
         if (!$condition) { throw new RuntimeException($msg); }
@@ -167,5 +183,41 @@ namespace {
     oneclickvirt_noteTerminalFailure($row, $cancelled);
     check(\think\Db::$updates === 2 && strpos(\think\Db::$hostRows[841]['notes'], '开通已取消') !== false &&
         count(Client::$requests) === $before, 'cancellation should become a note, not a replacement request');
+    $new = 'UnitTest!9';
+    $host = ['hostid' => 841, 'serverid' => 3, 'dcimid' => 42, 'password' => cmf_encrypt('OldTest!7')];
+    \think\Db::$hostRows[841] = $host;
+    $before = count(Client::$requests);
+    check(oneclickvirt_CrackPassword($params, "line\nbreak")['status'] === 'error' &&
+        count(Client::$requests) === $before, 'unsupported password must not reach the API');
+    $queuedReset = ['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 80]];
+    $doneReset = ['code' => 200, 'data' => ['status' => 'succeeded', 'taskId' => 80]];
+    $access = ['code' => 200, 'data' => ['password' => $new]];
+    foreach (['failed', 'cancelled', 'unknown'] as $state) {
+        Client::$responses = [$live, $queuedReset, ['code' => 200, 'data' => ['status' => $state, 'taskId' => 80]]];
+        check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
+            \think\Db::$hostRows[841]['password'] === $host['password'], 'must not save on ' . $state);
+    }
+    Client::$responses = [$live, $queuedReset, $doneReset, ['code' => 200, 'data' => ['password' => 'NewerTest!9']]];
+    check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
+        \think\Db::$hostRows[841]['password'] === $host['password'], 'must not overwrite a newer reset');
+    Client::$responses = [$live, $queuedReset, $doneReset, $access];
+    $before = count(Client::$requests);
+    $reply = oneclickvirt_CrackPassword($params, $new);
+    check($reply['status'] === 'success' && strpos(json_encode($reply), $new) === false &&
+        \think\Db::$hostRows[841]['password'] === cmf_encrypt($new), 'must save confirmed password encrypted');
+    $reset = array_slice(Client::$requests, $before);
+    check($reset[1][0] === 'POST' && $reset[1][1] === '/api/v1/provisions/billing-item/password-reset' &&
+        $reset[1][2]['json'] === ['password' => $new] && $reset[1][2]['headers']['Authorization'] === 'Bearer ' . $raw &&
+        $reset[2][0] === 'GET' && $reset[2][1] === '/api/v1/provisions/billing-item/password-reset/80' &&
+        $reset[3][1] === '/api/v1/provisions/billing-item/access', 'wrong password-reset HTTP contract');
+    $before = \think\Db::$updates;
+    Client::$responses = [$live, ['code' => 200, 'data' => ['status' => 'succeeded']], $access];
+    check(oneclickvirt_CrackPassword($params, $new)['status'] === 'success' &&
+        \think\Db::$updates === $before, 'confirmed retry should not rewrite the Mofang record');
+    \think\Db::$hostRows[841]['dcimid'] = 99;
+    $before = count(Client::$requests);
+    Client::$responses = [$live];
+    check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
+        count(Client::$requests) === $before + 1, 'must not reset when the local instance mapping differs');
     echo "Mofang module tests passed\n";
 }
