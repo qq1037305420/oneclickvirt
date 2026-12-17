@@ -9,6 +9,11 @@
 </section>
 <script>
 (function () {
+    const message = (text, fallback) => typeof text === 'string' && /[\u3400-\u9fff]/.test(text) ? text : fallback;
+    const domainLabels = new Map(Object.entries({
+        active:'已启用', pending:'待配置', deleting:'解绑中', deleted:'已解绑',
+        disabled:'已禁用', inactive:'未启用', failed:'绑定失败', error:'异常',
+    }));
     function mount(panel) {
         panel.dataset.ocvMounted = '1';
         const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
@@ -23,7 +28,7 @@
             const r = await fetch(url,{method:'POST',body,credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'error'});
             let data = await r.json();
             if (String(data.status) === '200' && data.data && data.data.status) data = data.data;
-            if (!r.ok || !['success','200'].includes(String(data.status))) throw new Error(data.msg || '操作失败');
+            if (!r.ok || !['success','200'].includes(String(data.status))) throw new Error(message(data.msg, '操作失败，请稍后重试。'));
             return data;
         }
         async function load() {
@@ -33,27 +38,27 @@
                 list.replaceChildren();
                 for (const rule of data) {
                     const item = document.createElement('li'), button = document.createElement('button');
-                    item.textContent = rule.domainName + ' / ' + rule.protocol + ':' + rule.internalPort + ' / ' + rule.status + ' ';
+                    item.textContent = rule.domainName + ' / ' + rule.protocol + ':' + rule.internalPort + ' / ' + (domainLabels.get(rule.status) || '状态待确认') + ' ';
                     button.type = 'button'; button.textContent = '删除';
                     button.onclick = async function () {
                         if (!window.confirm('删除这条域名绑定？')) return;
-                        try { status.textContent = (await call('proxydel',{domainId:rule.id})).msg; await load(); }
-                        catch (e) { status.textContent = e.message; }
+                        try { status.textContent = message((await call('proxydel',{domainId:rule.id})).msg, '域名解绑请求已受理。'); await load(); }
+                        catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
                     };
                     item.append(button); list.append(item);
                 }
-            } catch (e) { status.textContent = e.message; }
+            } catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
         }
         panel.querySelector('[data-proof]').onclick = async function () {
             try {
                 const data = (await call('proxyverification',new FormData(form))).data;
                 status.textContent = data.name + ' TXT ' + data.value;
-            } catch (e) { status.textContent = e.message; }
+            } catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
         };
         form.onsubmit = async function (e) {
             e.preventDefault();
-            try { status.textContent = (await call('proxyadd',new FormData(form))).msg; await load(); }
-            catch (e) { status.textContent = e.message; }
+            try { status.textContent = message((await call('proxyadd',new FormData(form))).msg, '域名绑定请求已受理。'); await load(); }
+            catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
         };
         load();
     }

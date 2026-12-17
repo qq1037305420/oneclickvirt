@@ -12,6 +12,11 @@
 </section>
 <script>
 (function () {
+    const message = (text, fallback) => typeof text === 'string' && /[\u3400-\u9fff]/.test(text) ? text : fallback;
+    const portLabels = new Map(Object.entries({
+        active:'正常', pending:'待配置', creating:'创建中', deleting:'删除中', deleted:'已删除',
+        failed:'配置失败', error:'异常', inactive:'未启用', disabled:'已禁用',
+    }));
     function mount(panel) {
         panel.dataset.ocvMounted = '1';
         const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
@@ -30,7 +35,7 @@
             const response = await fetch(url, {method:'POST', body, credentials:'same-origin',referrerPolicy:'no-referrer', redirect:'error'});
             let result = await response.json();
             if (String(result.status) === '200' && result.data && result.data.status) result = result.data;
-            if (!response.ok || !['success', '200'].includes(String(result.status))) throw new Error(result.msg || '操作失败');
+            if (!response.ok || !['success', '200'].includes(String(result.status))) throw new Error(message(result.msg, '端口操作失败，请稍后重试。'));
             return result;
         }
         async function refresh() {
@@ -44,7 +49,7 @@
             for (const rule of rules) {
                 const row = list.insertRow();
                 [rule.hostPortEnd > rule.hostPort ? rule.hostPort + '–' + rule.hostPortEnd : rule.hostPort, rule.guestPort,
-                 rule.protocol, rule.ipv6Enabled ? (rule.ipv6Address || '已启用') : '—', rule.status, rule.description]
+                 String(rule.protocol || '—').toUpperCase(), rule.ipv6Enabled ? (rule.ipv6Address || '已启用') : '—', portLabels.get(rule.status) || '状态待确认', rule.description]
                     .forEach(value => { row.insertCell().textContent = value == null ? '' : value; });
                 const cell = row.insertCell();
                 if (!rule.isAutomatic && !['pending','deleting'].includes(rule.status)) {
@@ -53,21 +58,21 @@
                     button.onclick = async function () {
                         if (!window.confirm('删除这条端口映射？')) return;
                         button.disabled = true;
-                        try { status.textContent = (await call('del', {portId:rule.id})).msg; await refresh(); }
-                        catch (e) { status.textContent = e.message; button.disabled = false; }
+                        try { status.textContent = message((await call('del', {portId:rule.id})).msg, '端口删除请求已受理。'); await refresh(); }
+                        catch (e) { status.textContent = message(e.message, '端口操作未完成，请重试。'); button.disabled = false; }
                     };
                     cell.appendChild(button);
                 }
             }
         }
-        async function load() { try { await refresh(); } catch (e) { status.textContent = e.message; } }
+        async function load() { try { await refresh(); } catch (e) { status.textContent = message(e.message, '端口操作未完成，请重试。'); } }
         panel.querySelector('[data-refresh]').onclick = load;
         form.onsubmit = async function (e) {
             e.preventDefault();
             const button = form.querySelector('[type=submit]');
             button.disabled = true;
-            try { status.textContent = (await call('add', new FormData(form))).msg; form.reset(); await refresh(); }
-            catch (e) { status.textContent = e.message; } finally { button.disabled = false; }
+            try { status.textContent = message((await call('add', new FormData(form))).msg, '端口映射请求已受理。'); form.reset(); await refresh(); }
+            catch (e) { status.textContent = message(e.message, '端口操作未完成，请重试。'); } finally { button.disabled = false; }
         };
         if (panel.dataset.ocvPrefix === 'ipv6') {
             const info = panel.querySelector('[data-ipv6]');

@@ -5,7 +5,7 @@ use think\Db;
 
 function oneclickvirt_MetaData()
 {
-    return ['DisplayName' => 'OneClickVirt Provision', 'APIVersion' => 'v1.0.0'];
+    return ['DisplayName' => 'OneClickVirt 实例开通', 'APIVersion' => 'v1.0.0'];
 }
 
 function oneclickvirt_ConfigOptions()
@@ -125,6 +125,70 @@ function oneclickvirt_reply($success, $msg)
     return ['status' => $success ? 'success' : 'error', 'msg' => $msg];
 }
 
+// Translate at the module boundary. Keep machine-readable status and error
+// codes unchanged so Magic Finance and Provision can still reconcile orders.
+function oneclickvirt_statusText($status)
+{
+    $labels = [
+        'active'=>'已激活', 'pending'=>'待开通', 'suspended'=>'已暂停', 'terminated'=>'已终止',
+        'cancelled'=>'已取消', 'canceled'=>'已取消', 'fraud'=>'风控拦截', 'completed'=>'已完成',
+        'running'=>'运行中', 'stopped'=>'已关机', 'starting'=>'启动中', 'stopping'=>'关机中',
+        'restarting'=>'重启中', 'rebuilding'=>'重装中', 'creating'=>'创建中', 'resetting'=>'重置中',
+        'deleting'=>'删除中', 'deleted'=>'已删除', 'failed'=>'失败', 'error'=>'异常',
+        'queued'=>'排队中', 'processing'=>'处理中', 'succeeded'=>'已完成', 'unknown'=>'状态待确认',
+    ];
+    $key = strtolower(trim((string) $status));
+    return $key === '' ? '暂无状态' : ($labels[$key] ?? '状态待确认');
+}
+
+function oneclickvirt_networkText($network)
+{
+    $labels = [
+        'nat_ipv4'=>'NAT IPv4', 'nat_ipv4_ipv6'=>'NAT IPv4 + IPv6',
+        'dedicated_ipv4'=>'独立 IPv4', 'dedicated_ipv4_ipv6'=>'独立 IPv4 + IPv6',
+        'ipv6_only'=>'仅 IPv6', 'no_port_mapping'=>'无端口映射',
+    ];
+    return $labels[strtolower(trim((string) $network))] ?? '网络类型待确认';
+}
+
+function oneclickvirt_message($response, $fallback)
+{
+    $failure = $response['data']['error'] ?? [];
+    $code = (string) ($response['errorCode'] ?? $failure['code'] ?? '');
+    $labels = [
+        'INVALID_PROVISION'=>'开通或操作参数无效，请核对设置。',
+        'PROVISION_CONFLICT'=>'此订单已有开通请求，请查询原任务，不要重复提交。',
+        'PROVISION_NOT_FOUND'=>'找不到此订单的开通记录或节点，请核对节点和关联账号。',
+        'TRAFFIC_LOCKED'=>'实例或节点已受流量限制，暂不能启动或重启。',
+        'PASSWORD_RESET_BUSY'=>'实例须处于运行状态，且没有其他待处理操作，才能重置密码。',
+        'PORT_QUOTA'=>'手动端口规则已达套餐上限。',
+        'PORT_OPERATION'=>'节点暂未接受端口操作，请稍后刷新规则确认。',
+        'INSTANCE_NOT_READY'=>'实例尚未就绪，请稍后重试。',
+        'METERING_DISABLED'=>'节点未启用流量计量，无法设置实例流量上限。',
+        'PROVIDER_REJECTED'=>'节点不支持当前实例配置，请检查镜像、规格和网络。',
+        'PROVISION_UNAVAILABLE'=>'请求未确认，请用同一订单重试，不要重复开通。',
+        'PROVISION_ERROR'=>'主控暂时无法处理请求，请在 OneClickVirt 后台查看任务。',
+        'TASK_UNAVAILABLE'=>'找不到开通任务，请在后台核对后再操作。',
+        'RESULT_UNAVAILABLE'=>'任务未返回实例编号，请先在后台核对。',
+        'PROVISION_FAILED'=>'开通失败，请先在后台查看任务详情。',
+        'PROVISION_CANCELLED'=>'开通已取消。',
+        'PROVISION_TIMEOUT'=>'开通超时，请先核对任务状态，不要重复开通。',
+        'STATUS_UNAVAILABLE'=>'开通状态无法确认，请在后台核对任务。',
+    ];
+    if (isset($labels[$code])) {
+        return $labels[$code];
+    }
+    foreach ([$failure['message'] ?? null, $response['msg'] ?? null, $response['message'] ?? null] as $message) {
+        // Keep existing Chinese business messages, but do not echo untranslated
+        // failures or an HTML error page into the module's UI.
+        if (is_string($message) && preg_match('/\p{Han}/u', $message) && $message === strip_tags($message)) {
+            return $message;
+        }
+    }
+    $auth = [401=>'鉴权失败，请检查魔方服务器配置里的账号和密码。', 403=>'当前账号没有执行此操作的权限。'];
+    return $auth[(int) ($response['code'] ?? 0)] ?? $fallback;
+}
+
 function oneclickvirt_reference($params)
 {
     $host = (int) ($params['hostid'] ?? 0);
@@ -179,12 +243,12 @@ function oneclickvirt_CreateAccount($params)
         ],
     ]);
     if (!oneclickvirt_ok($res)) {
-        return oneclickvirt_reply(false, $res['msg'] ?? '开通请求未确认，请用同一订单重试。');
+        return oneclickvirt_reply(false, oneclickvirt_message($res, '开通请求未确认，请用同一订单重试。'));
     }
     $status = $res['data']['status'] ?? '';
     $accepted = in_array($status, ['queued', 'running', 'succeeded'], true);
     return oneclickvirt_reply($accepted, $accepted ? '开通请求已受理，完成后会同步实例。'
-        : ($res['data']['error']['message'] ?? '开通状态待后台核对。'));
+        : oneclickvirt_message($res, '开通状态待后台核对。'));
 }
 
 function oneclickvirt_live($result)
@@ -198,7 +262,7 @@ function oneclickvirt_syncResult($params, $res)
     if (!oneclickvirt_live($res)) {
         $state = $res['data']['status'] ?? '';
         return oneclickvirt_reply(false, in_array($state, ['queued','running'], true)
-            ? '实例仍在开通中。' : ($res['data']['error']['message'] ?? $res['msg'] ?? '暂无可同步实例。'));
+            ? '实例仍在开通中。' : oneclickvirt_message($res, '暂无可同步实例。'));
     }
     $instance = $res['data']['instance'];
     $id = (int) $res['data']['instanceId'];
@@ -296,7 +360,7 @@ function oneclickvirt_TestLink($params)
     $res = oneclickvirt_request($params, 'GET', '/api/v1/provisions/ping');
     $ok = oneclickvirt_ok($res);
     return ['status' => 200, 'data' => ['server_status' => $ok ? 1 : 0,
-        'msg' => $ok ? '连接成功' : ($res['msg'] ?? '连接失败')]];
+        'msg' => $ok ? '连接成功' : oneclickvirt_message($res, '连接失败，请检查 OneClickVirt 主控地址和端口。')]];
 }
 
 function oneclickvirt_power($params, $action)
@@ -308,12 +372,12 @@ function oneclickvirt_power($params, $action)
     $data = $res['data'];
     if ($action === 'stop') {
         $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $data['provisionId'] . '/stop');
-        return oneclickvirt_reply(oneclickvirt_ok($res), $res['msg'] ?? '停机未确认。');
+        return oneclickvirt_reply(oneclickvirt_ok($res), oneclickvirt_ok($res) ? '已提交关机请求。' : oneclickvirt_message($res, '关机未确认。'));
     }
     $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $data['provisionId'] . '/power', [
         'json' => ['action' => $action],
     ]);
-    return oneclickvirt_reply(oneclickvirt_ok($res), $res['msg'] ?? '操作未确认。');
+    return oneclickvirt_reply(oneclickvirt_ok($res), oneclickvirt_ok($res) ? ($action === 'restart' ? '已提交重启请求。' : '开机请求已受理。') : oneclickvirt_message($res, '电源操作未确认。'));
 }
 
 function oneclickvirt_On($params) { return oneclickvirt_power($params, 'start'); }
@@ -424,21 +488,21 @@ function oneclickvirt_TerminateAccount($params)
         return oneclickvirt_reply(false, '未确认目标实例；若开通仍在排队，请先在后台取消任务。');
     }
     $done = oneclickvirt_request($params, 'DELETE', '/api/v1/provisions/' . $res['data']['provisionId']);
-    return oneclickvirt_reply(oneclickvirt_ok($done), $done['msg'] ?? '删除未确认。');
+    return oneclickvirt_reply(oneclickvirt_ok($done), oneclickvirt_ok($done) ? '删除请求已处理。' : oneclickvirt_message($done, '删除未确认。'));
 }
 
 function oneclickvirt_Status($params)
 {
     $res = oneclickvirt_provision($params);
     if (!oneclickvirt_ok($res)) {
-        return oneclickvirt_reply(false, $res['msg'] ?? '无法查询开通状态。');
+        return oneclickvirt_reply(false, oneclickvirt_message($res, '无法查询开通状态。'));
     }
     $stage = $res['data']['status'] ?? 'unknown';
     $power = $res['data']['instance']['status'] ?? '';
     $status = $power === 'running' ? 'on' : ($power === 'stopped' ? 'off' : 'unknown');
     $labels = ['queued' => '开通排队中', 'running' => '正在开通', 'failed' => '开通失败',
         'cancelled' => '开通已取消', 'unknown' => '开通状态待核对'];
-    $desc = $labels[$stage] ?? ($power ?: '实例已删除');
+    $desc = $labels[$stage] ?? ($power !== '' ? oneclickvirt_statusText($power) : '实例已删除');
     return ['status' => 'success', 'data' => ['status' => $status, 'des' => $desc]];
 }
 
@@ -457,7 +521,7 @@ function oneclickvirt_ChangePackage($params)
         'json' => ['trafficLimitMB' => $quota],
     ]);
     if (!oneclickvirt_ok($traffic)) {
-        return oneclickvirt_reply(false, $traffic['msg'] ?? '流量套餐更新失败。');
+        return oneclickvirt_reply(false, oneclickvirt_message($traffic, '流量套餐更新失败。'));
     }
     $cfg = $params['configoptions'] ?? [];
     $sizes = [];
@@ -497,7 +561,7 @@ function oneclickvirt_Reinstall($params)
     }
     $result = oneclickvirt_orderRequest($params, 'POST', '/reinstall', ['json' => ['image' => $image]]);
     if (!oneclickvirt_ok($result)) {
-        return oneclickvirt_reply(false, $result['msg'] ?? '重装未确认。');
+        return oneclickvirt_reply(false, oneclickvirt_message($result, '重装未确认。'));
     }
     return oneclickvirt_reply(true, '重装任务 #' . (int) ($result['data']['taskId'] ?? 0) . ' 已提交，完成后请同步状态。');
 }
@@ -519,17 +583,17 @@ function oneclickvirt_orderRequest($params, $method, $suffix, $options = [])
     return oneclickvirt_request($params, $method, '/api/v1/provisions/' . $res['data']['provisionId'] . $suffix, $options);
 }
 
-function oneclickvirt_clientResult($res, $default)
+function oneclickvirt_clientResult($res, $default, $failure)
 {
     if (!oneclickvirt_ok($res)) {
-        return oneclickvirt_reply(false, $res['msg'] ?? $default);
+        return oneclickvirt_reply(false, oneclickvirt_message($res, $failure));
     }
     return oneclickvirt_reply(true, $default) + ['data' => $res['data'] ?? []];
 }
 
 function oneclickvirt_natlist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/ports'), '端口规则已读取。');
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
 }
 
 function oneclickvirt_natadd($params, $ipv6 = false)
@@ -549,14 +613,14 @@ function oneclickvirt_natadd($params, $ipv6 = false)
         'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => (bool) $ipv6,
         'manualPortLimit' => max(0, (int) ($params['configoptions']['nat_limit'] ?? 5)), 'udpEnabled' => $udp,
     ]]);
-    return oneclickvirt_clientResult($res, '端口映射任务已提交。');
+    return oneclickvirt_clientResult($res, '端口映射任务已提交。', '端口映射未确认。');
 }
 
 function oneclickvirt_natdel($params)
 {
     $id = (int) input('post.portId', input('post.id', 0));
     if ($id < 1) { return oneclickvirt_reply(false, '规则 ID 无效。'); }
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。');
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。', '端口删除未确认。');
 }
 function oneclickvirt_ipv6list($params) { return oneclickvirt_natlist($params); }
 function oneclickvirt_ipv6add($params) { return oneclickvirt_natadd($params, true); }
@@ -564,25 +628,25 @@ function oneclickvirt_ipv6del($params) { return oneclickvirt_natdel($params); }
 
 function oneclickvirt_proxylist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains'), '域名绑定已读取。');
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains'), '域名绑定已读取。', '暂时无法读取域名绑定。');
 }
 function oneclickvirt_proxyverification($params)
 {
     return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains/verification',
-        ['query' => ['domainName' => (string) input('post.domainName', '')]]), '请添加对应的 DNS TXT 记录。');
+        ['query' => ['domainName' => (string) input('post.domainName', '')]]), '请添加对应的 DNS TXT 记录。', '暂时无法获取 DNS 验证记录。');
 }
 function oneclickvirt_proxyadd($params)
 {
     return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'POST', '/domains', ['json' => [
         'domainName' => (string) input('post.domainName', ''), 'internalPort' => (int) input('post.internalPort', 0),
         'protocol' => (string) input('post.protocol', 'http'),
-    ]]), '反向代理已创建。');
+    ]]), '反向代理已创建。', '域名绑定未确认，请检查域名、DNS 验证和节点设置。');
 }
 function oneclickvirt_proxydel($params)
 {
     $id = (int) input('post.domainId', input('post.id', 0));
     if ($id < 1) { return oneclickvirt_reply(false, '域名规则 ID 无效。'); }
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/domains/' . $id), '反向代理已删除。');
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/domains/' . $id), '反向代理已删除。', '域名解绑未确认，请检查当前绑定状态。');
 }
 
 function oneclickvirt_modifypass($params)
@@ -604,7 +668,7 @@ function oneclickvirt_getinfo($params)
         if ((int) ($res['code'] ?? 0) === 404) {
             return oneclickvirt_reply(false, '此订单尚未关联当前账号的开通记录。仅显示魔方已保存的信息。');
         }
-        return oneclickvirt_reply(false, $res['msg'] ?? '实例未就绪。');
+        return oneclickvirt_reply(false, oneclickvirt_message($res, '实例未就绪。'));
     }
     $vm = $res['data']['instance'];
     $base = '/api/v1/provisions/' . $res['data']['provisionId'];
@@ -621,10 +685,12 @@ function oneclickvirt_getinfo($params)
         if (oneclickvirt_ok($access)) { $password = (string) ($access['data']['password'] ?? ''); }
     }
     return oneclickvirt_reply(true, '实例信息已读取。') + ['data' => [
-        'instance_name' => (string) ($vm['name'] ?? ''), 'status_text' => (string) ($vm['status'] ?? ''),
+        'instance_name' => (string) ($vm['name'] ?? ''), 'status_text' => oneclickvirt_statusText($vm['status'] ?? ''),
         'ip_address' => (string) (($vm['publicIP'] ?? '') ?: ($vm['privateIP'] ?? '')),
         'public_ipv6' => (string) ($vm['publicIPv6'] ?? ''), 'ipv6_address' => (string) ($vm['ipv6Address'] ?? ''),
-        'network_type' => (string) ($vm['networkType'] ?? ''), 'ssh_port' => (int) ($vm['sshPort'] ?? 0),
+        'network_type' => (string) ($vm['networkType'] ?? ''),
+        'network_type_text' => oneclickvirt_networkText($vm['networkType'] ?? ''),
+        'ssh_port' => (int) ($vm['sshPort'] ?? 0),
         'username' => (string) ($vm['username'] ?? ''), 'password' => $password, 'traffic_text' => $trafficText,
     ]];
 }
@@ -652,10 +718,10 @@ function oneclickvirt_ClientAreaOutput($params, $key)
         $domain = $saved['domain'] ?? $params['domain'] ?? '';
         $values = [
             'instance_name' => is_array($domain) ? reset($domain) : $domain,
-            'status_text' => $saved['domainstatus'] ?? $params['domainstatus'] ?? '',
+            'status_text' => oneclickvirt_statusText($saved['domainstatus'] ?? $params['domainstatus'] ?? ''),
             'ip_address' => $saved['dedicatedip'] ?? $params['dedicatedip'] ?? '',
             'public_ipv6' => $saved['assignedips'] ?? $params['assignedips'] ?? '',
-            'network_type' => $params['configoptions']['network_type'] ?? '',
+            'network_type' => oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''),
             'ssh_port' => (int) ($saved['port'] ?? 0) ?: '',
             'username' => $saved['username'] ?? $params['username'] ?? '',
         ];
