@@ -323,10 +323,29 @@ namespace {
             && \think\Db::$updates === $before,
             'product status must show the actual bound instance state despite stale product node config');
     }
+    foreach (['natlist'=>'/ports', 'ipv6list'=>'/ports', 'proxylist'=>'/domains'] as $operation => $suffix) {
+        $calls = count(Client::$requests);
+        Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $actualNode, ['code'=>200,'data'=>[['id'=>5]]]];
+        $list = ('oneclickvirt_' . $operation)($params);
+        $requests = array_slice(Client::$requests, $calls);
+        check($list['status'] === 'success' && $list['data'][0]['id'] === 5
+            && array_column($requests, 1) === ['/api/v1/provisions/instances/42' . $suffix,
+                '/api/v1/admin/instances/42', '/api/v1/provisions/instances/42' . $suffix]
+            && $requests[0][2]['query']['providerId'] === 2 && $requests[2][2]['query']['providerId'] === 9,
+            'read-only lists should verify the saved ID and show the actual node when product settings are stale');
+    }
+    $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'tcp'];
+    $calls = count(Client::$requests);
     Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
-    check(oneclickvirt_natlist($params)['status'] === 'error'
-        && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
-        'NAT must keep checking the configured node, even after a read-only display');
+    check(oneclickvirt_natadd($params)['status'] === 'error'
+        && count(Client::$requests) === $calls + 1 && end(Client::$requests)[2]['query']['providerId'] === 2,
+        'NAT writes must not retry against a different node after an ownership error');
+    $unmatched = $actualNode;
+    $unmatched['data']['name'] = 'other-host';
+    $calls = count(Client::$requests);
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $unmatched];
+    check(oneclickvirt_natlist($params)['status'] === 'error' && count(Client::$requests) === $calls + 2
+        && Client::$responses === [], 'read-only fallback must not authorize a different host name');
     $otherName = $actualNode;
     $otherName['data']['name'] = 'another-host';
     Client::$responses = [$otherName, ['code'=>200,'data'=>[]]];

@@ -931,7 +931,7 @@ function oneclickvirt_directRequest($params, $target, $method, $suffix, $options
         return ['code' => 503, 'msg' => '当前主控不支持按实例 ID 操作，请先更新 OneClickVirt 主控。'];
     }
     if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
-        return ['code' => 404, 'msg' => '找不到已绑定实例或操作目标，请同步实例信息后再试。'];
+        return ['code' => 404, 'msg' => '找不到已绑定实例或操作目标，请核对商品节点 ID 和已同步的实例 ID。'];
     }
     return $result;
 }
@@ -945,6 +945,31 @@ function oneclickvirt_instanceRequest($params, $method, $suffix, $options = [], 
     return oneclickvirt_directRequest($params, $target['data'], $method, $suffix, $options);
 }
 
+// Lists have no side effects. If the saved ID is valid but the product
+// node is stale, verify the same host's exact domain before retrying the
+// list against the actual node. Never use this fallback for writes or DNS proof.
+function oneclickvirt_instanceList($params, $suffix)
+{
+    $target = oneclickvirt_instanceTarget($params, true);
+    if (!oneclickvirt_ok($target)) {
+        return $target;
+    }
+    $scope = $target['data'];
+    $result = oneclickvirt_directRequest($params, $scope, 'GET', $suffix);
+    if ((int) ($result['code'] ?? 0) !== 404) {
+        return $result;
+    }
+    $bound = oneclickvirt_boundInstance($params, false, false, true);
+    $instance = $bound['data'] ?? [];
+    $actualNode = (int) ($instance['providerId'] ?? 0);
+    if (!oneclickvirt_ok($bound ?? []) || (int) ($instance['id'] ?? 0) !== $scope['instanceId']
+        || ($instance['name'] ?? '') !== $scope['domain'] || $actualNode < 1 || $actualNode === $scope['providerId']) {
+        return $result;
+    }
+    $scope['providerId'] = $actualNode;
+    return oneclickvirt_directRequest($params, $scope, 'GET', $suffix);
+}
+
 function oneclickvirt_clientResult($res, $default, $failure)
 {
     if (!oneclickvirt_ok($res)) {
@@ -955,7 +980,7 @@ function oneclickvirt_clientResult($res, $default, $failure)
 
 function oneclickvirt_natlist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'GET', '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceList($params, '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
 }
 
 function oneclickvirt_natadd($params, $ipv6 = false)
@@ -990,7 +1015,7 @@ function oneclickvirt_ipv6del($params) { return oneclickvirt_natdel($params); }
 
 function oneclickvirt_proxylist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'GET', '/domains'), '域名绑定已读取。', '暂时无法读取域名绑定。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceList($params, '/domains'), '域名绑定已读取。', '暂时无法读取域名绑定。');
 }
 function oneclickvirt_proxyverification($params)
 {
