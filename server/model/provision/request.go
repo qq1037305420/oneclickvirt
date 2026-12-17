@@ -12,6 +12,7 @@ type Request struct {
 	IdempotencyHash string     `gorm:"not null;size:64;uniqueIndex:uq_provision_operator_key,priority:2"`
 	PayloadHash     string     `gorm:"not null;size:64"`
 	ProviderID      uint       `gorm:"not null"`
+	DomainHash      *string    `gorm:"size:64;index"` // Exact submitted domain before the guest row exists.
 	TaskID          uint       `gorm:"not null;index"`
 	InstanceID      *uint      // Bound when the worker creates the instance record.
 	CompletedAt     *time.Time // Successful provisioning, independent of task retention.

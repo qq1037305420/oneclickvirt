@@ -18,6 +18,7 @@ func allowsProvisionAPIToken(c *gin.Context, raw string, actor *auth.AuthContext
 	case http.MethodGet + " /api/v1/provisions/ping",
 		http.MethodPost + " /api/v1/provisions",
 		http.MethodGet + " /api/v1/provisions/by-external-ref",
+		http.MethodGet + " /api/v1/provisions/by-domain",
 		http.MethodGet + " /api/v1/provisions/:provisionId",
 		http.MethodGet + " /api/v1/provisions/:provisionId/traffic",
 		http.MethodPut + " /api/v1/provisions/:provisionId/traffic",

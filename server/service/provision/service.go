@@ -83,7 +83,8 @@ type Instance struct {
 
 type Result struct {
 	ProvisionID string     `json:"provisionId"`
-	ExternalRef string     `json:"externalRef"`
+	ExternalRef string     `json:"externalRef,omitempty"`
+	Domain      string     `json:"domain,omitempty"`
 	TaskID      uint       `json:"taskId"`
 	Status      string     `json:"status"`
 	Progress    int        `json:"progress"`
@@ -129,8 +130,8 @@ func normalize(in Input, key string) (Input, string, string, error) {
 	if key == "" {
 		key = in.ExternalRef
 	}
-	if !refPattern.MatchString(in.ExternalRef) || !refPattern.MatchString(key) {
-		return Input{}, "", "", fmt.Errorf("%w: externalRef and Idempotency-Key must be 1–128 letters, digits, dots, underscores, colons or hyphens", ErrInvalid)
+	if (in.ExternalRef != "" && !refPattern.MatchString(in.ExternalRef)) || !refPattern.MatchString(key) {
+		return Input{}, "", "", fmt.Errorf("%w: supply an Idempotency-Key when externalRef is absent; both accept 1–128 letters, digits, dots, underscores, colons or hyphens", ErrInvalid)
 	}
 	if !namePattern.MatchString(in.Name) || !imagePattern.MatchString(in.Image) || in.ProviderID == 0 ||
 		in.CPU < 1 || in.CPU > 4096 || in.Memory < 1 || in.Memory > 16777216 ||
@@ -217,10 +218,17 @@ func (s *Service) Submit(ctx context.Context, actor Actor, input Input, idempote
 		return Result{}, false, ErrNotFound
 	}
 	db := s.db.WithContext(ctx)
+	storedRef := in.ExternalRef
+	// Older schemas require a non-null, caller-unique ref. This disjoint
+	// internal sentinel is never returned or accepted by ByExternalRef.
+	if storedRef == "" {
+		storedRef = "~" + keyHash
+	}
+	domainHash := digest(in.Name)
 	proposed := provisionModel.Request{
 		ID: uuid.NewString(), OperatorID: actor.OperatorID,
-		ExternalRef: in.ExternalRef, ExternalRefHash: digest(in.ExternalRef),
-		IdempotencyHash: keyHash, PayloadHash: payloadHash, ProviderID: in.ProviderID,
+		ExternalRef: storedRef, ExternalRefHash: digest(storedRef),
+		IdempotencyHash: keyHash, PayloadHash: payloadHash, ProviderID: in.ProviderID, DomainHash: &domainHash,
 	}
 	if found, err := match(db, proposed, false); err != nil {
 		return Result{}, false, err
@@ -384,6 +392,9 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 		}
 	}
 	out := Result{ProvisionID: row.ID, ExternalRef: row.ExternalRef, TaskID: row.TaskID, CreatedAt: row.CreatedAt, InstanceID: row.InstanceID, CompletedAt: row.CompletedAt}
+	if strings.HasPrefix(out.ExternalRef, "~") {
+		out.ExternalRef = ""
+	}
 	var work adminModel.Task
 	err := db.Select("id", "status", "progress", "instance_id", "completed_at").
 		Where("id = ? AND provider_id = ? AND task_type = ?", row.TaskID, row.ProviderID, "create").Take(&work).Error

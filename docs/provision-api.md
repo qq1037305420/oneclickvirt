@@ -48,6 +48,16 @@ order, with `Cache-Control: no-store`. It requires the owning administrator's
 login JWT or the matching node-bound billing token.
 Do not include it in logs or browser responses.
 
+## Look up by domain
+
+`GET /api/v1/provisions/by-domain?providerId=12&domain=dev-841` matches the
+exact submitted instance name on the specified node, for the owning operator.
+It returns the usual order result plus `domain`. Multiple matching active
+instances or orders return HTTP 409; the API never picks one automatically.
+Once an order has a bound instance ID, a deleted instance is not replaced
+by a different instance reusing the name. The existing UUID and legacy
+reference lookups remain available for independent integrations.
+
 ## Submit
 
 ```http
@@ -74,9 +84,9 @@ Content-Type: application/json
 }
 ```
 
-- Base the external reference on stable billing IDs, e.g. software/tenant,
-  OneClickVirt server connection, and host ID. Use the same reference on POST
-  and in the cron job; a domain name or VM name isn't an identity.
+- The bundled Mofang module omits `externalRef`, supplies a stable
+  `Idempotency-Key`, and looks up by saved `domain` and node. Older integrations
+  may still supply a stable billing reference and look it up explicitly.
 - An omitted `Idempotency-Key` defaults to `externalRef`. For a network retry,
   keep the reference, key, and request fields unchanged. Payload, key, or
   reference collisions return HTTP 409, not another VM. Queue admission and

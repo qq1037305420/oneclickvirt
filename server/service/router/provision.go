@@ -14,6 +14,7 @@ func InitProvisionRouter(router *gin.RouterGroup) {
 	group.POST("", provision.Submit)
 	group.GET("/ping", provision.Ping)
 	group.GET("/by-external-ref", provision.ByExternalRef)
+	group.GET("/by-domain", provision.ByDomain)
 	group.GET("/:provisionId", provision.Get)
 	group.GET("/:provisionId/traffic", provision.GetTraffic)
 	group.PUT("/:provisionId/traffic", provision.SetTrafficLimit)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"oneclickvirt/global"
@@ -141,6 +142,24 @@ func ByExternalRef(c *gin.Context) {
 		return
 	}
 	result, err := service.NewService().ByExternalRef(c.Request.Context(), actor, c.Query("externalRef"))
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	respond(c, result, http.StatusOK)
+}
+
+func ByDomain(c *gin.Context) {
+	actor, ok := operator(c)
+	if !ok {
+		return
+	}
+	providerID, err := strconv.ParseUint(c.Query("providerId"), 10, strconv.IntSize)
+	if err != nil || providerID == 0 {
+		writeError(c, service.ErrInvalid)
+		return
+	}
+	result, err := service.LookupDomain(c.Request.Context(), actor, uint(providerID), c.Query("domain"))
 	if err != nil {
 		writeError(c, err)
 		return

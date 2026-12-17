@@ -1,5 +1,5 @@
 <?php
-/** 魔方财务服务器模块。以 externalRef 查任务，不按名字扫描实例。 */
+/** 魔方财务服务器模块。按订单保存的 domain 和商品节点精确查找实例。 */
 use GuzzleHttp\Client;
 use think\Db;
 
@@ -93,6 +93,7 @@ function oneclickvirt_request($params, $method, $path, $options = [])
 {
     $instanceRead = $method === 'GET' && (
         preg_match('~^/api/v1/admin/instances/[1-9][0-9]*$~D', $path) ||
+        $path === '/api/v1/admin/instances' ||
         $path === '/api/v1/admin/traffic/instances'
     );
     if (!$instanceRead && !preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
@@ -161,8 +162,8 @@ function oneclickvirt_message($response, $fallback)
     $code = (string) ($response['errorCode'] ?? $failure['code'] ?? '');
     $labels = [
         'INVALID_PROVISION'=>'开通或操作参数无效，请核对设置。',
-        'PROVISION_CONFLICT'=>'此订单已有开通请求，请查询原任务，不要重复提交。',
-        'PROVISION_NOT_FOUND'=>'找不到此订单的开通记录或节点，请核对节点和关联账号。',
+        'PROVISION_CONFLICT'=>'已有开通请求或同节点存在重名实例，请核对后再操作。',
+        'PROVISION_NOT_FOUND'=>'在指定节点找不到与订单 domain 对应的开通记录。',
         'TRAFFIC_LOCKED'=>'实例或节点已受流量限制，暂不能启动或重启。',
         'PASSWORD_RESET_BUSY'=>'实例须处于运行状态，且没有其他待处理操作，才能重置密码。',
         'PORT_QUOTA'=>'手动端口规则已达套餐上限。',
@@ -193,47 +194,70 @@ function oneclickvirt_message($response, $fallback)
     return $auth[(int) ($response['code'] ?? 0)] ?? $fallback;
 }
 
-function oneclickvirt_reference($params)
+function oneclickvirt_target($params)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
-    return $server > 0 && $host > 0 ? 'mofang:' . $server . ':' . $host : null;
+    $provider = (int) ($params['configoptions']['provider_id'] ?? $params['product_provider_id'] ?? 0);
+    if ($host < 1 || $server < 1 || $provider < 1) {
+        return ['code' => 400, 'msg' => '缺少魔方订单、服务器或商品节点 ID。'];
+    }
+    $row = Db::name('host')->where('id', $host)->where('serverid', $server)
+        ->field('domain,domainstatus,dcimid')->find();
+    $domain = (string) ($row['domain'] ?? '');
+    if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', $domain)) {
+        return ['code' => 400, 'msg' => '订单没有有效的 domain，无法查找实例。'];
+    }
+    if (Db::name('host')->where('serverid', $server)->where('domain', $domain)
+        ->where('id', '<>', $host)->field('id')->find()) {
+        return ['code' => 409, 'errorCode' => 'DOMAIN_AMBIGUOUS', 'msg' => '同一魔方服务器有多个订单使用此 domain。'];
+    }
+    return ['code' => 200, 'data' => ['domain' => $domain, 'providerId' => $provider,
+        'hostId' => $host, 'serverId' => $server, 'row' => $row]];
 }
 
 function oneclickvirt_provision($params)
 {
-    $ref = oneclickvirt_reference($params);
-    if ($ref === null) {
-        return ['code' => 400, 'msg' => '缺少魔方服务器或订单 ID。'];
+    $target = oneclickvirt_target($params);
+    if (!oneclickvirt_ok($target)) {
+        return $target;
     }
-    $result = oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-external-ref', [
-        'query' => ['externalRef' => $ref],
+    $target = $target['data'];
+    $result = oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-domain', [
+        'query' => ['providerId' => $target['providerId'], 'domain' => $target['domain']],
     ]);
-    oneclickvirt_rememberPendingInstance($params, $ref, $result);
+    if (oneclickvirt_ok($result)) {
+        $data = $result['data'] ?? [];
+        $instance = $data['instance'] ?? null;
+        if (($data['domain'] ?? '') !== $target['domain'] || ($instance !== null
+            && (($instance['name'] ?? '') !== $target['domain']
+                || (int) ($instance['providerId'] ?? 0) !== $target['providerId']
+                || (int) ($instance['id'] ?? 0) !== (int) ($data['instanceId'] ?? 0)))) {
+            return oneclickvirt_boundFailure('查询返回的实例与订单 domain 或商品节点不匹配。');
+        }
+        oneclickvirt_rememberPendingInstance($target, $result);
+    }
     return $result;
 }
 
-function oneclickvirt_rememberPendingInstance($params, $ref, $result)
+function oneclickvirt_rememberPendingInstance($target, $result)
 {
     $data = $result['data'] ?? [];
     $id = (int) ($data['instanceId'] ?? 0);
     $state = $data['status'] ?? '';
     $usable = in_array($state, ['queued', 'running', 'succeeded'], true)
         || ($state === 'unknown' && ($data['error']['code'] ?? '') === 'TASK_UNAVAILABLE');
-    if ($id < 1 || !oneclickvirt_ok($result) || !$usable || ($data['externalRef'] ?? '') !== $ref) {
+    if ($id < 1 || !oneclickvirt_ok($result) || !$usable) {
         return;
     }
-    $host = (int) ($params['hostid'] ?? 0);
-    $server = oneclickvirt_serverId($params);
-    if ($host < 1 || $server < 1) {
+    $host = $target['hostId'];
+    $server = $target['serverId'];
+    $row = $target['row'];
+    if (($row['domainstatus'] ?? '') !== 'Pending' || (int) ($row['dcimid'] ?? 0) !== 0) {
         return;
     }
-    $row = Db::name('host')->where('id', $host)->where('serverid', $server)
-        ->where('domainstatus', 'Pending')->field('dcimid')->find();
-    if (!$row || (int) ($row['dcimid'] ?? 0) !== 0) {
-        return;
-    }
-    $query = Db::name('host')->where('id', $host)->where('serverid', $server)->where('domainstatus', 'Pending');
+    $query = Db::name('host')->where('id', $host)->where('serverid', $server)
+        ->where('domain', $target['domain'])->where('domainstatus', 'Pending');
     // Compare-and-set: never change a binding already established by another poll.
     if (($row['dcimid'] ?? null) === null) {
         $query->whereNull('dcimid');
@@ -243,9 +267,63 @@ function oneclickvirt_rememberPendingInstance($params, $ref, $result)
     $query->update(['dcimid' => $id]); // No status, credentials or connection-field writes.
 }
 
+// Legacy orders were not created through Provision. Resolve their saved
+// domain only to show non-secret information; a name match is not a binding.
+function oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider)
+{
+    $name = (string) ($row['domain'] ?? '');
+    if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', $name)) {
+        return oneclickvirt_boundFailure('此订单没有有效的 domain，无法查询旧实例。');
+    }
+    $matches = [];
+    $pageSize = 100;
+    for ($page = 1; ; $page++) {
+        $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances', [
+            'query' => ['name' => $name, 'page' => $page, 'pageSize' => $pageSize],
+        ]);
+        if (!oneclickvirt_ok($result)) {
+            return oneclickvirt_boundFailure(oneclickvirt_message($result, '无法按 domain 查询旧实例。'));
+        }
+        $data = $result['data'] ?? [];
+        if (!is_array($data['list'] ?? null) || !isset($data['total']) || !is_numeric($data['total'])
+            || (int) $data['total'] > 1000) {
+            return oneclickvirt_boundFailure('搜索结果过多或不完整，无法确认唯一实例。');
+        }
+        foreach ($data['list'] as $instance) {
+            $id = (int) ($instance['id'] ?? 0);
+            if ($id > 0 && ($instance['name'] ?? '') === $name && (int) ($instance['providerId'] ?? 0) === $provider) {
+                $matches[$id] = $id;
+            }
+        }
+        if (count($matches) > 1) {
+            return oneclickvirt_boundFailure('商品绑定节点有多个同名实例，未读取任何实例。');
+        }
+        if ($page * $pageSize >= (int) $data['total']) {
+            break;
+        }
+        if (count($data['list']) !== $pageSize) {
+            return oneclickvirt_boundFailure('搜索结果不完整，无法确认唯一实例。');
+        }
+    }
+    if (!$matches) {
+        return oneclickvirt_boundFailure('商品绑定节点没有与订单 domain 完全同名的实例。');
+    }
+    $id = reset($matches);
+    if (Db::name('host')->where('serverid', $server)->where('dcimid', $id)
+        ->where('id', '<>', $host)->field('id')->find()) {
+        return oneclickvirt_boundFailure('该实例已经关联到同一服务器的另一笔订单。');
+    }
+    return ['code' => 200, 'data' => ['id' => $id, 'name' => $name]];
+}
+
+function oneclickvirt_boundFailure($message)
+{
+    return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => $message];
+}
+
 // dcimid is the OneClickVirt instance primary key saved after initial sync.
 // Use the server-side order row, never an ID supplied by the customer.
-function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false)
+function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false, $orderResult = null)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
@@ -254,7 +332,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         return null;
     }
     $row = Db::name('host')->where('id', $host)->where('serverid', $server)
-        ->field('dcimid,domainstatus')->find();
+        ->field('dcimid,domainstatus,domain')->find();
     $state = $row['domainstatus'] ?? '';
     if (!$row || $state === 'Pending') {
         // An early dcimid says the row exists, not that provisioning succeeded.
@@ -262,20 +340,29 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     }
     $id = (int) ($row['dcimid'] ?? 0);
     $recover = $id === 0 && $recoverMissing && in_array($state, ['Active', 'Suspended'], true);
+    $legacyName = null;
     if ($recover) {
-        $order = oneclickvirt_provision($params);
-        if (!oneclickvirt_live($order)) {
-            $msg = (int) ($order['code'] ?? 0) === 404
-                ? '此订单没有可用于查找实例的开通记录。仅显示魔方已保存的信息。'
-                : oneclickvirt_message($order, '未确认此订单的实例 ID，暂无法拉取信息。');
-            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => $msg];
-        }
-        $data = $order['data'];
-        $id = (int) $data['instanceId'];
-        if (($data['externalRef'] ?? '') !== oneclickvirt_reference($params)
-            || (int) ($data['instance']['id'] ?? 0) !== $id
-            || (int) ($data['instance']['providerId'] ?? 0) !== $provider) {
-            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '开通记录与当前订单或商品节点不匹配。'];
+        $order = $orderResult ?? oneclickvirt_provision($params);
+        if ((int) ($order['code'] ?? 0) === 404 && ($row['domain'] ?? '') !== '') {
+            $match = oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider);
+            if (!oneclickvirt_ok($match)) {
+                return $match;
+            }
+            $id = $match['data']['id'];
+            $legacyName = $match['data']['name'];
+            $recover = false; // A legacy name lookup must not populate dcimid.
+        } elseif (!oneclickvirt_live($order)) {
+            return oneclickvirt_boundFailure((int) ($order['code'] ?? 0) === 404
+                ? '此订单没有开通记录，也没有可查询的 domain。仅显示魔方已保存的信息。'
+                : oneclickvirt_message($order, '未确认此订单的实例 ID，暂无法拉取信息。'));
+        } else {
+            $data = $order['data'];
+            $id = (int) $data['instanceId'];
+            if (($data['domain'] ?? '') !== ($row['domain'] ?? '')
+                || (int) ($data['instance']['id'] ?? 0) !== $id
+                || (int) ($data['instance']['providerId'] ?? 0) !== $provider) {
+                return oneclickvirt_boundFailure('开通记录与当前订单或商品节点不匹配。');
+            }
         }
     }
     if ($id < 1) {
@@ -283,14 +370,15 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     }
     $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
     if (!oneclickvirt_ok($result)) {
-        if ($recover) {
+        if ($recover || $legacyName !== null) {
             return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH',
                 'msg' => oneclickvirt_message($result, '未能按实例 ID 读取信息，请稍后重试。')];
         }
         return $result;
     }
     $instance = $result['data'] ?? [];
-    if ((int) ($instance['id'] ?? 0) !== $id || (int) ($instance['providerId'] ?? 0) !== $provider) {
+    if ((int) ($instance['id'] ?? 0) !== $id || (int) ($instance['providerId'] ?? 0) !== $provider
+        || ($legacyName !== null && ($instance['name'] ?? '') !== $legacyName)) {
         return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
     }
     if ($recover) {
@@ -316,7 +404,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     $instance = array_intersect_key($instance, array_fill_keys([
         'id', 'name', 'status', 'publicIP', 'privateIP', 'publicIPv6', 'ipv6Address',
         'networkType', 'sshPort', 'username', 'maxTraffic',
-    ], true)) + ['guestPassword' => $includeGuestPassword && ($row['domainstatus'] ?? '') === 'Active'
+    ], true)) + ['guestPassword' => $legacyName === null && $includeGuestPassword && ($row['domainstatus'] ?? '') === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
     return ['code' => 200, 'data' => $instance];
 }
@@ -353,13 +441,25 @@ function oneclickvirt_quota($params)
 
 function oneclickvirt_CreateAccount($params)
 {
-    $ref = oneclickvirt_reference($params);
+    $context = oneclickvirt_target($params);
+    if (!oneclickvirt_ok($context)) {
+        return oneclickvirt_reply(false, $context['msg']);
+    }
+    $target = $context['data'];
     $cfg = $params['configoptions'] ?? [];
-    $domain = $params['domain'] ?? '';
-    $name = is_array($domain) ? reset($domain) : $domain;
-    if ($ref === null || !preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', (string) $name) ||
-        empty($cfg['provider_id']) || empty($cfg['image'])) {
-        return oneclickvirt_reply(false, '缺少有效的订单、实例名称、节点或镜像。');
+    if (empty($cfg['image'])) {
+        return oneclickvirt_reply(false, '缺少有效的镜像。');
+    }
+    // Reuse orders created by earlier module versions; 409 and network
+    // failures must not lead to a fresh create attempt.
+    $existing = oneclickvirt_provision($params);
+    if (oneclickvirt_ok($existing)) {
+        $accepted = in_array($existing['data']['status'] ?? '', ['queued', 'running', 'succeeded'], true);
+        return oneclickvirt_reply($accepted, $accepted ? '已有开通请求，完成后会同步实例。'
+            : oneclickvirt_message($existing, '已有开通记录，请先核对原任务。'));
+    }
+    if ((int) ($existing['code'] ?? 0) !== 404) {
+        return oneclickvirt_reply(false, oneclickvirt_message($existing, '暂无法确认是否已经开通。'));
     }
     try {
         $quota = oneclickvirt_quota($params);
@@ -367,9 +467,9 @@ function oneclickvirt_CreateAccount($params)
         return oneclickvirt_reply(false, $e->getMessage());
     }
     $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions', [
-        'headers' => ['Idempotency-Key' => $ref],
+        'headers' => ['Idempotency-Key' => hash('sha256', json_encode([$target['serverId'], $target['hostId']]))],
         'json' => [
-            'externalRef' => $ref, 'name' => $name, 'provider_id' => (int) $cfg['provider_id'],
+            'name' => $target['domain'], 'provider_id' => $target['providerId'],
             'image' => (string) $cfg['image'], 'cpu' => (int) ($cfg['cpus'] ?? 1),
             'memory' => (int) ($cfg['memory'] ?? 512), 'disk' => (int) ($cfg['disk'] ?? 10),
             'bandwidth' => (int) ($cfg['bandwidth'] ?? 100),
@@ -380,7 +480,7 @@ function oneclickvirt_CreateAccount($params)
     if (!oneclickvirt_ok($res)) {
         return oneclickvirt_reply(false, oneclickvirt_message($res, '开通请求未确认，请用同一订单重试。'));
     }
-    oneclickvirt_rememberPendingInstance($params, $ref, $res);
+    oneclickvirt_rememberPendingInstance($target, $res);
     $status = $res['data']['status'] ?? '';
     $accepted = in_array($status, ['queued', 'running', 'succeeded'], true);
     return oneclickvirt_reply($accepted, $accepted ? '开通请求已受理，完成后会同步实例。'
@@ -415,15 +515,19 @@ function oneclickvirt_syncResult($params, $res)
     }
     $instance = $res['data']['instance'];
     $id = (int) $res['data']['instanceId'];
-    $hostId = (int) ($params['hostid'] ?? 0);
-    $serverId = oneclickvirt_serverId($params);
-    $ref = oneclickvirt_reference($params);
-    if ($ref === null || ($res['data']['externalRef'] ?? '') !== $ref || (int) ($instance['id'] ?? 0) !== $id) {
+    $context = oneclickvirt_target($params);
+    $target = $context['data'] ?? [];
+    if (!oneclickvirt_ok($context) || ($res['data']['domain'] ?? '') !== ($target['domain'] ?? '')
+        || ($instance['name'] ?? '') !== $target['domain']
+        || (int) ($instance['providerId'] ?? 0) !== $target['providerId']
+        || (int) ($instance['id'] ?? 0) !== $id) {
         return oneclickvirt_activationIssue('order-changed');
     }
+    $hostId = $target['hostId'];
+    $serverId = $target['serverId'];
     try {
         $row = Db::name('host')->where('id', $hostId)->where('serverid', $serverId)
-            ->field('domainstatus')->find();
+            ->where('domain', $target['domain'])->field('domainstatus')->find();
         $state = $row['domainstatus'] ?? '';
         if (!in_array($state, ['Pending', 'Active', 'Suspended'], true)) {
             return oneclickvirt_activationIssue('order-changed');
@@ -455,7 +559,7 @@ function oneclickvirt_syncResult($params, $res)
             $fields['domainstatus'] = 'Active';
         }
         $updated = Db::name('host')->where('id', $hostId)->where('serverid', $serverId)
-            ->where('domainstatus', $state)->update($fields);
+            ->where('domain', $target['domain'])->where('domainstatus', $state)->update($fields);
         if ($updated === false) {
             return oneclickvirt_activationIssue('save-failed');
         }
@@ -470,7 +574,18 @@ function oneclickvirt_syncResult($params, $res)
 
 function oneclickvirt_Sync($params)
 {
-    return oneclickvirt_syncResult($params, oneclickvirt_provision($params));
+    $result = oneclickvirt_provision($params);
+    if ((int) ($result['code'] ?? 0) === 404) {
+        $bound = oneclickvirt_boundInstance($params, false, true, $result);
+        if ($bound !== null) {
+            if (!oneclickvirt_ok($bound)) {
+                return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法查询旧实例。'));
+            }
+            return oneclickvirt_reply(true, '已读取实例信息，未修改订单绑定。')
+                + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
+        }
+    }
+    return oneclickvirt_syncResult($params, $result);
 }
 
 function oneclickvirt_noteTerminalFailure($row, $res)
@@ -539,8 +654,8 @@ function oneclickvirt_FiveMinuteCron()
     // Cursor paging prevents the first pending orders from starving the rest.
     $cursor = 0;
     do {
-        $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
-            ->field('a.id hostid, a.serverid, a.notes, c.ip_address server_ip, c.port, c.secure, c.username server_username, c.password server_password')
+        $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')->join('products b', 'a.productid = b.id')
+            ->field('a.id hostid, a.serverid, a.notes, b.config_option1 product_provider_id, c.ip_address server_ip, c.port, c.secure, c.username server_username, c.password server_password')
             ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active', 'Suspended'])
             ->where('a.id', '>', $cursor)
             ->where(function ($q) {
@@ -704,7 +819,7 @@ function oneclickvirt_TerminateAccount($params)
 
 function oneclickvirt_Status($params)
 {
-    $bound = oneclickvirt_boundInstance($params);
+    $bound = oneclickvirt_boundInstance($params, false, true);
     if ($bound !== null && oneclickvirt_ok($bound)) {
         $power = $bound['data']['status'] ?? '';
         $status = $power === 'running' ? 'on' : ($power === 'stopped' ? 'off' : 'unknown');
