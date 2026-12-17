@@ -76,7 +76,7 @@ jobs:
           assert not value['draft']
           assert requested != 'latest' or not value['prerelease']
           assets = {a['name'] for a in value['assets']}
-          assert {'SHA256SUMS', 'server-linux-amd64.tar.gz', 'server-linux-arm64.tar.gz', 'server-windows-amd64.zip', 'server-windows-arm64.zip'} <= assets, 'Incomplete controller release'
+          assert {'SHA256SUMS', 'server-linux-amd64.tar.gz', 'server-linux-arm64.tar.gz'} <= assets, 'Incomplete controller release'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('tag=' + tag + '\n')
           PY
@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-2025]
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -143,7 +143,7 @@ jobs:
           import json, os, pathlib, subprocess, sys
           root = pathlib.Path(os.environ['RUNNER_TEMP'])
           subprocess.run([sys.executable, 'scripts/install_skill.py', '--version', os.environ['RELEASE_TAG'], '--skill-dir', str(root / 'installed-skill'), '--bin-dir', str(root / 'mcp-bin')], check=True)
-          binary = root / 'mcp-bin' / ('oneclickvirt-mcp.exe' if os.name == 'nt' else 'oneclickvirt-mcp')
+          binary = root / 'mcp-bin' / 'oneclickvirt-mcp'
           subprocess.run([str(binary), '--version'], check=True)
           subprocess.run([str(binary), 'mcp', '--help'], check=True)
           messages = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'skill-release-check', 'version': '1'}}},

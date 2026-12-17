@@ -50,7 +50,7 @@ jobs:
           assert re.fullmatch(r'v[0-9]{8}-[0-9]{6}', tag)
           assert not release['draft'] and not release['prerelease']
           assets = {asset['name'] for asset in release['assets']}
-          assert {'SHA256SUMS', 'server-linux-amd64.tar.gz', 'server-linux-arm64.tar.gz', 'server-windows-amd64.zip', 'server-windows-arm64.zip', 'dsh-plugin-oneclickvirt.tgz', 'DSH-SHA256SUMS'} <= assets, 'Incomplete controller/plugin release'
+          assert {'SHA256SUMS', 'server-linux-amd64.tar.gz', 'server-linux-arm64.tar.gz', 'dsh-plugin-oneclickvirt.tgz', 'DSH-SHA256SUMS'} <= assets, 'Incomplete controller/plugin release'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('tag=' + tag + '\n')
           PY

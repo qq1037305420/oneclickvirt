@@ -25,15 +25,9 @@ jobs:
     - name: Vet controller Agent and terminal packages
       run: go vet ./service/agent ./service/console ./api/v1/admin
   test:
-    name: Real PTY and Agent tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Real PTY and Agent tests (Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-        - ubuntu-latest
-        - macos-latest
     defaults:
       run:
         working-directory: server/agent
@@ -49,13 +43,11 @@ jobs:
     - name: Run strict Agent clippy checks
       run: cargo clippy --workspace --all-targets --all-features -- -D warnings
     - name: Install Linux release target dependencies
-      if: runner.os == 'Linux'
       run: |
         sudo apt-get update
         sudo apt-get install -y musl-tools
         rustup target add x86_64-unknown-linux-musl
     - name: Run all tests against the Linux musl release target
-      if: runner.os == 'Linux'
       run: cargo test --locked --all-targets --target x86_64-unknown-linux-musl
 'on':
   push:
