@@ -27,6 +27,15 @@ func Ping(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if actor.BoundProviderID == 0 {
+		if !interactiveOperator(c) {
+			writeError(c, service.ErrNotFound)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"code": 200, "data": gin.H{"authenticated": true}})
+		return
+	}
 	if err := service.NewService().CheckTokenNode(c.Request.Context(), actor); err != nil {
 		writeError(c, err)
 		return
@@ -92,7 +101,7 @@ func Resize(c *gin.Context) {
 }
 
 func Access(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}

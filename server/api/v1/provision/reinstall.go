@@ -9,7 +9,7 @@ import (
 )
 
 func Reinstall(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}
@@ -29,7 +29,7 @@ func Reinstall(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"code": 200, "data": out})
 }
 func ReinstallStatus(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}

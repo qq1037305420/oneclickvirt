@@ -6,12 +6,23 @@ adds instance creation and reconciliation, a per-instance traffic quota, and
 a scoped browser console. It reuses the existing task queue, traffic meter
 and console relay instead of introducing parallel implementations.
 
-Use HTTPS with certificate verification and a scoped Provision token for automation. A
-node-scoped administrator can provision only on nodes they own. The billing
+Use HTTPS with certificate verification outside private or separately encrypted links.
+A node-scoped administrator can provision only on nodes they own. The billing
 reference and request are visible only to the operator identity that submitted
 them, including when a token for that identity is rotated.
 
 ## Service authentication
+
+The bundled Mofang PHP module signs in with its configured administrator
+username and password using the existing `POST /api/v1/auth/login`. It sends
+the resulting session JWT as `Authorization: Bearer` on same-origin Provision
+requests. With an administrator session, `GET /api/v1/provisions/ping` confirms
+authentication; per-order operations derive the node from the order owned by
+that operator and still enforce node access. The module supports normal HTTP
+for private networks or encrypted tunnels. It does not bypass login CAPTCHA
+or disable HTTPS certificate verification.
+
+Independent integrations can still use scoped service tokens:
 
 An interactive administrator session can mint
 `POST /api/v1/provision-tokens` with `{"name":"mofang","providerId":12,"expireDays":30}`.
@@ -32,8 +43,9 @@ Existing administrator and legacy token routes are unchanged.
 Provision routes for a completed order include `POST /{id}/power` (start/restart),
 `POST /{id}/stop`, `DELETE /{id}`, and `PUT /{id}/resources` (CPU, MiB for memory
 and disk, not rename/SSH/config fields), under `/api/v1/provisions`. The dedicated
-`GET /{id}/access` endpoint returns only the guest password to this node-bound
-billing token for the matched order, with `Cache-Control: no-store`.
+`GET /{id}/access` endpoint returns only the guest password for the matched
+order, with `Cache-Control: no-store`. It requires the owning administrator's
+login JWT or the matching node-bound billing token.
 Do not include it in logs or browser responses.
 
 ## Submit

@@ -9,7 +9,7 @@ import (
 )
 
 func ListPorts(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}
@@ -22,7 +22,7 @@ func ListPorts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"code": 200, "data": out})
 }
 func CreatePort(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}
@@ -38,7 +38,7 @@ func CreatePort(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"code": 200, "data": out})
 }
 func DeletePort(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}

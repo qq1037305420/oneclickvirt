@@ -10,7 +10,7 @@ import (
 )
 
 func ResetPassword(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}
@@ -37,7 +37,7 @@ func ResetPassword(c *gin.Context) {
 }
 
 func PasswordResetStatus(c *gin.Context) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
 		return
 	}

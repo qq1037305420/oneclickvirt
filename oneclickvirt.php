@@ -44,14 +44,11 @@ function oneclickvirt_origin($params)
         throw new InvalidArgumentException('请填写 OneClickVirt 面板的域名或 IP，不含路径。');
     }
     $secure = in_array($params['secure'] ?? false, [true, 1, '1', 'on', 'yes', 'true'], true);
-    if (!$secure) {
-        throw new InvalidArgumentException('管理员 API 必须使用 HTTPS。');
-    }
-    $port = (int) ($params['port'] ?? 0) ?: 443;
+    $port = (int) ($params['port'] ?? 0) ?: ($secure ? 443 : 80);
     if ($port < 1 || $port > 65535) {
         throw new InvalidArgumentException('无效的面板端口。');
     }
-    return 'https://' . ($ipv6 ? '[' . $host . ']' : $host) . ':' . $port;
+    return ($secure ? 'https://' : 'http://') . ($ipv6 ? '[' . $host . ']' : $host) . ':' . $port;
 }
 
 function oneclickvirt_serverId($params)
@@ -64,34 +61,57 @@ function oneclickvirt_serverId($params)
     return $server > 0 ? $server : ($host === 0 ? (int) ($params['id'] ?? 0) : 0);
 }
 
+function oneclickvirt_login($client, $params, $origin)
+{
+    // Keep admin sessions only in this PHP execution, not in files, shared cache or URLs.
+    static $sessions = [];
+    $name = trim((string) ($params['server_username'] ?? ''));
+    $password = (string) ($params['server_password'] ?? '');
+    if ($name === '' || $password === '') {
+        return ['code' => 401, 'msg' => '请填写魔方服务器配置里的 OneClickVirt 用户名和密码。'];
+    }
+    $key = hash('sha256', serialize([$origin, (int) ($params['serverid'] ?? $params['id'] ?? 0), $name, $password]));
+    if (($sessions[$key]['until'] ?? 0) > time()) {
+        return ['code' => 200, 'data' => ['token' => $sessions[$key]['token']]];
+    }
+    $response = $client->request('POST', '/api/v1/auth/login', [
+        'headers' => ['Accept' => 'application/json'],
+        'json' => ['username' => $name, 'password' => $password,
+            'loginType' => 'username', 'userType' => 'admin'],
+    ]);
+    $body = json_decode((string) $response->getBody(), true);
+    $token = $body['data']['token'] ?? null;
+    if ((int) $response->getStatusCode() !== 200 || !oneclickvirt_ok($body ?? []) ||
+        !is_string($token) || !preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D', $token)) {
+        return ['code' => 401, 'msg' => 'OneClickVirt 登录失败，请检查账号密码及面板是否要求验证码。'];
+    }
+    $sessions[$key] = ['token' => $token, 'until' => time() + 60];
+    return ['code' => 200, 'data' => ['token' => $token]];
+}
+
 function oneclickvirt_request($params, $method, $path, $options = [])
 {
     if (!preg_match('~^/api/v1/provisions(?:/[a-zA-Z0-9-]+)*$~D', $path)) {
-        return ['code' => 403, 'msg' => '专用 Token 只能调用 Provision 接口。'];
+        return ['code' => 403, 'msg' => '魔方模块只能调用 Provision 接口。'];
     }
     try {
         $origin = oneclickvirt_origin($params);
-        $token = $params['server_hash'] ?? $params['hash'] ?? null;
-        if ($token === null && ($id = oneclickvirt_serverId($params)) > 0) {
-            // Some Mofang versions omit hash from their module callback args.
-            $token = Db::name('servers')->where('id', $id)->where('type', 'oneclickvirt')->value('hash');
-        }
-        $token = is_string($token) ? trim($token) : '';
-        if (!preg_match('/^[0-9a-f]{64}$/D', $token)) {
-            return ['code' => 401, 'msg' => '请在魔方服务器的 Hash 字段保存完整的 64 字符 Provision Token。'];
-        }
         $client = new Client(['base_uri' => $origin, 'timeout' => 15, 'connect_timeout' => 5,
             'verify' => true, 'allow_redirects' => false, 'http_errors' => false]);
+        $login = oneclickvirt_login($client, $params, $origin);
+        if (!oneclickvirt_ok($login)) {
+            return $login;
+        }
         $options['headers']['Accept'] = 'application/json';
-        $options['headers']['Authorization'] = 'Bearer ' . $token;
+        $options['headers']['Authorization'] = 'Bearer ' . $login['data']['token'];
         $response = $client->request($method, $path, $options);
         $data = json_decode((string) $response->getBody(), true);
         return is_array($data) ? $data : ['code' => 502, 'msg' => 'OneClickVirt 返回了无效响应。'];
     } catch (InvalidArgumentException $e) {
-        return ['code' => 400, 'msg' => 'OneClickVirt 地址无效或没有启用 HTTPS。'];
+        return ['code' => 400, 'msg' => 'OneClickVirt 地址或端口无效。'];
     } catch (\Exception $e) {
         // 不输出 Guzzle 请求、应答、凭证或密码。
-        return ['code' => 503, 'msg' => '无法连接 OneClickVirt，请检查地址、证书和网络。'];
+        return ['code' => 503, 'msg' => '无法连接 OneClickVirt，请检查地址和网络；如选用 HTTPS，也请检查证书。'];
     }
 }
 
@@ -245,7 +265,7 @@ function oneclickvirt_FiveMinuteCron()
     $cursor = 0;
     do {
         $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
-            ->field('a.id hostid, a.serverid, a.notes, c.ip_address server_ip, c.port, c.secure, c.hash server_hash')
+            ->field('a.id hostid, a.serverid, a.notes, c.ip_address server_ip, c.port, c.secure, c.username server_username, c.password server_password')
             ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active', 'Suspended'])
             ->where('a.id', '>', $cursor)
             ->where(function ($q) {
@@ -256,6 +276,7 @@ function oneclickvirt_FiveMinuteCron()
         foreach ($rows as $row) {
             $cursor = (int) $row['hostid'];
             try {
+                $row['server_password'] = aesPasswordDecode($row['server_password']);
                 $res = oneclickvirt_provision($row);
                 if (oneclickvirt_live($res)) {
                     oneclickvirt_syncResult($row, $res);

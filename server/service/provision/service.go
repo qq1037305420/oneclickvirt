@@ -315,6 +315,41 @@ func (s *Service) Get(ctx context.Context, actor Actor, id string) (Result, erro
 	return s.get(ctx, actor, "id = ?", parsed.String())
 }
 
+// ScopeOrder binds a signed-in operator to the node recorded for their order.
+func ScopeOrder(ctx context.Context, actor Actor, id string) (Actor, error) {
+	return (&Service{db: global.APP_DB}).scopeOrder(ctx, actor, id)
+}
+
+func (s *Service) scopeOrder(ctx context.Context, actor Actor, id string) (Actor, error) {
+	if actor.BoundProviderID != 0 {
+		return actor, nil
+	}
+	if err := s.available(actor); err != nil {
+		return Actor{}, err
+	}
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return Actor{}, ErrNotFound
+	}
+	db := s.db.WithContext(ctx)
+	var row provisionModel.Request
+	err = db.Select("provider_id").Where("id = ? AND operator_id = ?", parsed.String(), actor.OperatorID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Actor{}, ErrNotFound
+	}
+	if err != nil {
+		return Actor{}, err
+	}
+	if row.ProviderID == 0 {
+		return Actor{}, ErrNotFound
+	}
+	if err := verifyProvider(db, actor, row.ProviderID, false); err != nil {
+		return Actor{}, err
+	}
+	actor.BoundProviderID = row.ProviderID
+	return actor, nil
+}
+
 func (s *Service) ByExternalRef(ctx context.Context, actor Actor, ref string) (Result, error) {
 	ref = strings.TrimSpace(ref)
 	if !refPattern.MatchString(ref) {

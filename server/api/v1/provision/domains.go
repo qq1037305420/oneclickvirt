@@ -24,12 +24,8 @@ func provisionDomainView(row domainModel.Domain) provisionDomain {
 }
 
 func domainInstance(c *gin.Context) (*service.Instance, string) {
-	actor, ok := operator(c)
+	actor, ok := billingOperator(c)
 	if !ok {
-		return nil, ""
-	}
-	if actor.BoundProviderID == 0 {
-		writeError(c, service.ErrNotFound)
 		return nil, ""
 	}
 	result, err := service.NewService().Get(c.Request.Context(), actor, c.Param("provisionId"))

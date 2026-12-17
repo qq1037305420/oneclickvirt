@@ -57,6 +57,16 @@ func TestProvisionTokenIsBoundToNodeAndStoresOnlyHash(t *testing.T) {
 	if err != nil || created || own.ProvisionID != replay.ProvisionID {
 		t.Fatalf("rotated token changed order identity: %v", err)
 	}
+	viaLogin, err := s.scopeOrder(ctx, actor, own.ProvisionID)
+	if err != nil || viaLogin != bound {
+		t.Fatalf("account session was not bound to its order node: %#v, %v", viaLogin, err)
+	}
+	if _, err := s.scopeOrder(ctx, Actor{OperatorID: 99}, own.ProvisionID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another operator scoped to the order: %v", err)
+	}
+	if _, err := s.scopeOrder(ctx, Actor{OperatorID: actor.OperatorID, ProviderOwnerID: 99}, own.ProvisionID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("account without node permission scoped to order: %v", err)
+	}
 	different := input
 	different.ProviderID = second.ID
 	different.ExternalRef = "mofang:3:842"
@@ -94,6 +104,9 @@ func TestProvisionTokenIsBoundToNodeAndStoresOnlyHash(t *testing.T) {
 		t.Fatalf("matched guest credential was unavailable: %v", err)
 	}
 
+	if got, err := s.GuestPassword(ctx, viaLogin, own.ProvisionID); err != nil || got.Password != "synthetic-guest-fixture" {
+		t.Fatal("login session could not access credentials for its own order")
+	}
 	if err := s.db.Model(&providerModel.Provider{}).Where("id = ?", input.ProviderID).Update("owner_admin_id", 99).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -3,12 +3,16 @@ namespace GuzzleHttp {
     final class Client {
         public static $requests = [];
         public static $responses = [];
+        public static $origins = [];
+        private $origin;
         public function __construct($options) {
+            $this->origin = $options['base_uri'];
             if ($options['verify'] !== true || $options['allow_redirects'] !== false) {
                 throw new \RuntimeException('transport must verify certificates and refuse redirects');
             }
         }
         public function request($method, $path, $options) {
+            self::$origins[] = $this->origin;
             self::$requests[] = [$method, $path, $options];
             if (empty(self::$responses)) {
                 throw new \LogicException('unexpected request');
@@ -26,7 +30,6 @@ namespace GuzzleHttp {
 
 namespace think {
     final class Db {
-        public static $hashById = [];
         public static $lastRead = [];
         public static $hostRows = [];
         public static $updates = 0;
@@ -74,7 +77,7 @@ namespace think {
                     if ($this->table === 'host') {
                         return $this->find()[$field] ?? null;
                     }
-                    return Db::$hashById[$this->filters['id']] ?? null;
+                    throw new \LogicException('unexpected server credential query');
                 }
             };
         }
@@ -95,20 +98,30 @@ namespace {
     }
     $params = [
         'serverid' => 3, 'hostid' => 841, 'domain' => 'test-841',
-        'server_ip' => 'panel.example.test', 'secure' => 1,
+        'server_ip' => 'panel.example.test', 'secure' => 0,
+        'server_username' => 'billing-user', 'server_password' => 'synthetic-login-password',
         'configoptions' => ['provider_id' => 2, 'image' => 'debian:12', 'traffic' => '100'],
     ];
     check(array_keys(oneclickvirt_ConfigOptions()) === [
         'provider_id', 'image', 'cpus', 'memory', 'disk', 'bandwidth', 'instance_type', 'network_type',
         'nat_limit', 'udp_enabled', 'traffic',
     ], 'configuration slots moved');
-    $raw = str_repeat('a', 64); // synthetic test credential
-    $params['server_hash'] = $raw;
-    Client::$responses = [['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]]];
-    check(oneclickvirt_CreateAccount($params)['status'] === 'success', 'async acceptance');
-    check(count(Client::$requests) === 1, 'must not request a login token');
-    $req = Client::$requests[0];
-    check(($req[2]['headers']['Authorization'] ?? '') === 'Bearer ' . $raw, 'token truncated or omitted');
+    $jwt = 'synthetic.account.signature'; // synthetic session, never a real credential
+    $login = ['code' => 200, 'data' => ['token' => $jwt]];
+    Client::$responses = [$login, ['code' => 200, 'data' => ['status' => 'queued', 'taskId' => 4]]];
+    check(oneclickvirt_CreateAccount($params)['status'] === 'success', 'async HTTP acceptance');
+    check(count(Client::$requests) === 2 && Client::$origins === [
+        'http://panel.example.test:80', 'http://panel.example.test:80',
+    ], 'login and Provision must both work over plain HTTP');
+    $loginReq = Client::$requests[0];
+    check($loginReq[0] === 'POST' && $loginReq[1] === '/api/v1/auth/login' &&
+        $loginReq[2]['json']['username'] === $params['server_username'] &&
+        $loginReq[2]['json']['password'] === $params['server_password'] &&
+        !isset($loginReq[2]['headers']['Authorization']),
+        'wrong login method or credentials');
+    $req = Client::$requests[1];
+    check(($req[2]['headers']['Authorization'] ?? '') === 'Bearer ' . $jwt &&
+        !isset($req[2]['json']['password']), 'session omitted or password sent to wrong route');
     check($req[1] === '/api/v1/provisions' && $req[2]['headers']['Idempotency-Key'] === 'mofang:3:841', 'wrong admission route or key');
     check($req[2]['json']['externalRef'] === 'mofang:3:841' && $req[2]['json']['trafficLimitMB'] === 102400, 'wrong quota/reference');
 
@@ -124,41 +137,35 @@ namespace {
     Client::$responses = [$live];
     $before = count(Client::$requests);
     $console = oneclickvirt_Vnc($params);
-    check($console['url'] === 'https://panel.example.test:443/#/admin/instances?consoleInstanceId=42'
+    check($console['url'] === 'http://panel.example.test:80/#/admin/instances?consoleInstanceId=42'
         && $console['pass'] === '' && count(Client::$requests) === $before + 1,
         'console link must use local admin login and never request or return a ticket');
-    $before = count(Client::$requests);
-    $insecure = array_replace($params, ['secure' => false]);
-    check(oneclickvirt_Vnc($insecure)['status'] === 'error' && count(Client::$requests) === $before,
-        'must reject plain HTTP before sending admin credentials');
     Client::$responses = [$live, ['code' => 409, 'errorCode' => 'TRAFFIC_LOCKED']];
     check(oneclickvirt_On($params)['status'] === 'error', 'start bypasses quota');
     Client::$responses = [$live, ['code' => 200]];
     check(oneclickvirt_SuspendAccount($params)['status'] === 'success', 'billing stop failed');
     $last = end(Client::$requests);
     check($last[1] === '/api/v1/provisions/billing-item/stop', 'billing stop must suppress automatic restart');
-    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
-    check(oneclickvirt_TestLink($params)['data']['server_status'] === 1, 'scoped credential ping failed');
-    $before = count(Client::$requests);
-    $unprefixed = $params;
-    unset($unprefixed['server_hash']);
-    $unprefixed['hash'] = $raw;
-    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
-    check(oneclickvirt_TestLink($unprefixed)['data']['server_status'] === 1, 'server form hash not supported');
+    Client::$responses = [['code' => 200, 'data' => ['authenticated' => true]]];
+    check(oneclickvirt_TestLink($params)['data']['server_status'] === 1, 'HTTP session ping failed');
 
-    $stored = $params;
-    unset($stored['server_hash']);
-    \think\Db::$hashById[3] = $raw;
-    Client::$responses = [['code' => 200, 'data' => ['providerId' => 2]]];
-    check(oneclickvirt_TestLink($stored)['data']['server_status'] === 1, 'saved server hash not supported');
-    check(\think\Db::$lastRead === ['servers', ['id' => 3, 'type' => 'oneclickvirt'], 'hash'],
-        'fallback must read only the selected Mofang OneClickVirt server hash');
+    $https = array_replace($params, ['secure' => true]);
+    Client::$responses = [$login, ['code' => 200, 'data' => ['authenticated' => true]]];
+    check(oneclickvirt_TestLink($https)['data']['server_status'] === 1 &&
+        array_slice(Client::$origins, -2) === ['https://panel.example.test:443', 'https://panel.example.test:443'],
+        'HTTPS should still work without sharing HTTP sessions');
+    check(oneclickvirt_origin(array_replace($params, ['server_ip' => '2001:db8::3', 'port' => 20562]))
+        === 'http://[2001:db8::3]:20562', 'plain HTTP custom port or IPv6 regressed');
 
     $before = count(Client::$requests);
-    check(oneclickvirt_TestLink(array_replace($stored, ['serverid' => 4, 'server_password' => $raw]))['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'must not read another server or fall back to password');
-    check(oneclickvirt_TestLink(array_replace($params, ['server_hash' => substr($raw, 0, 32)]))['data']['server_status'] === 0
-        && count(Client::$requests) === $before, 'truncated hash field was accepted');
+    check(oneclickvirt_TestLink(array_replace($params, ['server_password' => '', 'server_hash' => str_repeat('a', 64)]))
+        ['data']['server_status'] === 0 && count(Client::$requests) === $before,
+        'must not fall back to the Hash field');
+    Client::$responses = [['code' => 401, 'msg' => 'synthetic-invalid-pass']];
+    $result = oneclickvirt_TestLink(array_replace($params, ['server_password' => 'synthetic-invalid-pass']));
+    check($result['data']['server_status'] === 0 &&
+        strpos($result['data']['msg'], 'synthetic-invalid-pass') === false &&
+        count(Client::$requests) === $before + 1, 'bad login used cached credentials or leaked a password');
     $pendingRow = ['hostid' => 841, 'serverid' => 3, 'dcimid' => 0, 'domainstatus' => 'Active', 'notes' => 'operator note'];
     \think\Db::$hostRows[841] = $pendingRow;
     $before = count(Client::$requests);
@@ -209,7 +216,7 @@ namespace {
         \think\Db::$hostRows[841]['password'] === cmf_encrypt($new), 'must save confirmed password encrypted');
     $reset = array_slice(Client::$requests, $before);
     check($reset[1][0] === 'POST' && $reset[1][1] === '/api/v1/provisions/billing-item/password-reset' &&
-        $reset[1][2]['json'] === ['password' => $new] && $reset[1][2]['headers']['Authorization'] === 'Bearer ' . $raw &&
+        $reset[1][2]['json'] === ['password' => $new] && $reset[1][2]['headers']['Authorization'] === 'Bearer ' . $jwt &&
         $reset[2][0] === 'GET' && $reset[2][1] === '/api/v1/provisions/billing-item/password-reset/80' &&
         $reset[3][1] === '/api/v1/provisions/billing-item/access', 'wrong password-reset HTTP contract');
     $before = \think\Db::$updates;

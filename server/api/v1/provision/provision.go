@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"oneclickvirt/global"
 	"oneclickvirt/middleware"
@@ -22,6 +23,31 @@ func operator(c *gin.Context) (service.Actor, bool) {
 		return service.Actor{}, false
 	}
 	return service.Actor{OperatorID: auth.UserID, ProviderOwnerID: middleware.GetOwnerAdminID(c), BoundProviderID: auth.APITokenProviderID}, true
+}
+
+func interactiveOperator(c *gin.Context) bool {
+	auth, ok := middleware.GetAuthContext(c)
+	return ok && auth.APITokenID == 0 && strings.HasPrefix(strings.TrimSpace(c.GetHeader("Authorization")), "Bearer ")
+}
+
+// Billing-only operations still require a single verified node. For an
+// interactive admin JWT derive this node from the caller's order, not headers
+// or caller-supplied node IDs; existing scoped tokens keep their own binding.
+func billingOperator(c *gin.Context) (service.Actor, bool) {
+	actor, ok := operator(c)
+	if !ok || actor.BoundProviderID != 0 {
+		return actor, ok
+	}
+	if !interactiveOperator(c) {
+		writeError(c, service.ErrNotFound)
+		return service.Actor{}, false
+	}
+	actor, err := service.ScopeOrder(c.Request.Context(), actor, c.Param("provisionId"))
+	if err != nil {
+		writeError(c, err)
+		return service.Actor{}, false
+	}
+	return actor, true
 }
 
 func writeError(c *gin.Context, err error) {
