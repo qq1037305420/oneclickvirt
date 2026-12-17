@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"oneclickvirt/global"
+	"oneclickvirt/provider"
 	"oneclickvirt/utils"
 
 	"go.uber.org/zap"
@@ -76,7 +77,7 @@ func (i *IncusProvider) getContainerIPv6(ctx context.Context, containerName stri
 	// Native IPv6 is usually on eth0, whereas a static/routed allocation is
 	// attached as eth1.  Reading only eth0 leaves the later port-mapping phase
 	// without a target even though the IPv6 device was configured correctly.
-	cmd := fmt.Sprintf("incus list %s --format=json | jq -r '.[0].state.network | to_entries[]?.value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address'", shellSingleQuote(containerName))
+	cmd := fmt.Sprintf("incus list %s --format=json | jq -r '.[0].state.network | to_entries[]? | select(.key!=\"%s\") | .value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address'", shellSingleQuote(containerName), provider.LXCIndependentIPv6NIC)
 	var lastOutput string
 	var lastErr error
 	// DHCPv6/SLAAC leases can appear well after the runtime reports RUNNING,

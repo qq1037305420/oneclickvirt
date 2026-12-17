@@ -40,9 +40,18 @@ func SupportsIndependentIPv6Network(node providerModel.Provider, vm providerMode
 	if vm.InstanceType != "container" || (node.Type != "lxd" && node.Type != "incus") {
 		return false
 	}
-	// Roll out only for known IPv4-only container network types. Never
-	// replace an existing private IPv6 arrangement or change its NAT mode.
+	return IPv4OnlyIndependentIPv6Network(vm) || vm.NetworkType == "nat_ipv4_ipv6"
+}
+
+func IPv4OnlyIndependentIPv6Network(vm providerModel.Instance) bool {
 	return vm.NetworkType == "nat_ipv4" || vm.NetworkType == "dedicated_ipv4"
+}
+
+// Do not replace a guest's own public address. A public NAT frontend with a
+// private (or absent) guest address is not a native address assigned to it.
+func InstanceHasPublicGuestIPv6(vm providerModel.Instance) bool {
+	ip, err := utils.NormalizeIPv6Address(vm.IPv6Address)
+	return err == nil && utils.IsPublicIPv6(ip)
 }
 
 // Configured traffic quotas do not gate address allocation. Keep the guard for
@@ -92,15 +101,23 @@ func QueueIndependentIPv6(ctx context.Context, db *gorm.DB, in IndependentIPv6Re
 		if err != nil {
 			return err
 		}
-		if !SupportsIndependentIPv6(node, vm) || (vm.IPv6Address != "" && vm.IPv6Address != vm.PublicIPv6) || (vm.PublicIPv6 != "" && !utils.IsPublicIPv6(vm.PublicIPv6)) {
+		if !SupportsIndependentIPv6(node, vm) {
 			return ErrIPv6Unavailable
 		}
-		if vm.IPv6Address == vm.PublicIPv6 && utils.IsPublicIPv6(vm.PublicIPv6) {
+		binding, err := ipv6pool.IPv6Binding(tx, node.ID, vm.ID)
+		if err != nil {
+			return err
+		}
+		if binding.IndependentState == ipv6pool.IndependentIPv6Ready || InstanceHasPublicGuestIPv6(vm) {
 			job.Status = mainTaskStatusCompleted
 			return nil
 		}
 		if vm.Status != "running" {
 			return ErrIPv6Busy
+		}
+		if binding.ID != 0 && (binding.TunnelID != nil || binding.Source == ipv6pool.SourceTunnel ||
+			(binding.IndependentState == "" && !IPv4OnlyIndependentIPv6Network(vm))) {
+			return ErrIPv6Unavailable
 		}
 		err = tx.Where("instance_id = ? AND status IN ?", vm.ID, []string{
 			mainTaskStatusPending, mainTaskStatusProcessing, mainTaskStatusRunning, mainTaskStatusCancelling,
@@ -160,20 +177,24 @@ func executeIndependentIPv6(ctx context.Context, db *gorm.DB, job *adminModel.Ta
 	if err != nil || vm.UserID != job.UserID {
 		return ErrIPv6Target
 	}
-	if !SupportsIndependentIPv6(node, vm) || (vm.IPv6Address != "" && vm.IPv6Address != vm.PublicIPv6) || (vm.PublicIPv6 != "" && !utils.IsPublicIPv6(vm.PublicIPv6)) {
+	if !SupportsIndependentIPv6(node, vm) {
 		return ErrIPv6Unavailable
 	}
 	if vm.Status != "running" {
 		return ErrIPv6Busy
 	}
-	if vm.IPv6Address == vm.PublicIPv6 && utils.IsPublicIPv6(vm.PublicIPv6) {
+	binding, err := ipv6pool.IPv6Binding(db.WithContext(ctx), node.ID, vm.ID)
+	if err != nil {
+		return err
+	}
+	if binding.IndependentState == ipv6pool.IndependentIPv6Ready || InstanceHasPublicGuestIPv6(vm) {
 		return nil
 	}
 
 	if providerInstanceIdentifier(vm) != vm.Name {
 		return ErrIPv6Target
 	}
-	address, err := ipv6pool.NewServiceWithDB(db).AllocateNativeIPv6AddressContext(ctx, node.ID, vm.ID)
+	address, err := ipv6pool.NewServiceWithDB(db).ReserveIndependentIPv6(ctx, node.ID, vm.ID, IPv4OnlyIndependentIPv6Network(vm))
 	if err != nil {
 		return ErrIPv6Unavailable
 	}
@@ -187,11 +208,34 @@ func executeIndependentIPv6(ctx context.Context, db *gorm.DB, job *adminModel.Ta
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	res := db.WithContext(persist).Model(&providerModel.Instance{}).
-		Where("id = ? AND provider_id = ? AND name = ? AND status = ?", vm.ID, node.ID, vm.Name, "running").
-		Where("COALESCE(public_ipv6, '') = '' AND COALESCE(ipv6_address, '') = ''").
-		Updates(map[string]interface{}{"public_ipv6": address, "ipv6_address": address})
-	if res.Error != nil || res.RowsAffected != 1 {
+	err = db.WithContext(persist).Transaction(func(tx *gorm.DB) error {
+		var current providerModel.Instance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND provider_id = ? AND name = ? AND status = ?", vm.ID, node.ID, vm.Name, "running").
+			Take(&current).Error; err != nil {
+			return err
+		}
+		if current.NetworkType != vm.NetworkType || (InstanceHasPublicGuestIPv6(current) && current.IPv6Address != address) {
+			return ErrIPv6Target
+		}
+		res := tx.Model(&providerModel.ProviderIPv6Pool{}).
+			Where("provider_id = ? AND instance_id = ? AND address = ? AND is_allocated = ? AND deleted_at IS NULL AND independent_state = ?",
+				node.ID, vm.ID, address, true, ipv6pool.IndependentIPv6Reserved).
+			Update("independent_state", ipv6pool.IndependentIPv6Ready)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrIPv6Target
+		}
+		// Preserve the older IPv4-only display when there is no existing IPv6
+		// to overwrite. Never change a dual-stack NAT frontend or guest ULA.
+		if IPv4OnlyIndependentIPv6Network(current) && current.IPv6Address == "" && current.PublicIPv6 == "" {
+			return tx.Model(&current).Updates(map[string]interface{}{"public_ipv6": address, "ipv6_address": address}).Error
+		}
+		return nil
+	})
+	if err != nil {
 		return errors.New("节点已确认独立 IPv6，但未能保存实例记录；地址已保留，请重试")
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 func TestRuntimeIPv6SelectionIsStableAndPrefersPublicGuestAddress(t *testing.T) {
 	var state map[string]interface{}
 	if err := json.Unmarshal([]byte(`{"network":{
+		"ocv6":{"addresses":[{"family":"inet6","scope":"global","address":"2001:4860::20"}]},
 		"eth0":{"addresses":[{"family":"inet6","scope":"global","address":"fd00::10"},{"family":"inet6","address":"fe80::1"}]},
 		"eth1":{"addresses":[{"family":"inet6","scope":"global","address":"2606:4700::20/64"}]},
 		"eth2":{"addresses":[{"family":"inet6","scope":"global","address":"2606:4700::10"},{"family":"inet6","address":"::ffff:192.0.2.1"}]}

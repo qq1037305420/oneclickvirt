@@ -89,6 +89,9 @@ func (l *LXDProvider) enrichInstancesWithIPAddresses(instances *[]provider.Insta
 			if network, ok := state["network"].(map[string]interface{}); ok {
 				// 遍历网络接口，通常是 eth0, eth1 等
 				for ifaceName, ifaceData := range network {
+					if ifaceName == provider.LXCIndependentIPv6NIC {
+						continue
+					}
 					if ifaceMap, ok := ifaceData.(map[string]interface{}); ok {
 						if addresses, ok := ifaceMap["addresses"].([]interface{}); ok {
 							for _, addr := range addresses {

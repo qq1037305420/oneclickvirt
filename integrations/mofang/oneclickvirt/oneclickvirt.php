@@ -1124,12 +1124,21 @@ function oneclickvirt_instanceInfo($vm, $traffic, $password)
     ]];
 }
 
+// A pure IPv4 instance can live on an IPv6-capable node. Only the
+// controller can confirm that distinction for this saved instance binding.
+function oneclickvirt_ipv6Panel($params)
+{
+    $response = oneclickvirt_instanceList($params, '/ipv6');
+    $data = $response['data'] ?? null;
+    return oneclickvirt_ok($response) && is_array($data) && ($data['showPanel'] ?? null) === true ? $data : null;
+}
+
 function oneclickvirt_ClientArea($params)
 {
     $network = $params['configoptions']['network_type'] ?? 'nat_ipv4';
     $pages = ['info' => ['name' => '实例信息']];
     if (!in_array($network, ['no_port_mapping', 'ipv6_only'], true)) { $pages['nat_acl'] = ['name' => 'NAT 转发']; }
-    $pages['ipv6_acl'] = ['name' => 'IPv6'];
+    if (oneclickvirt_ipv6Panel($params) !== null) { $pages['ipv6_acl'] = ['name' => 'IPv6']; }
     // Like the original module, reverse-proxy callbacks are available but
     // there is no default customer tab (node capability/configuration varies).
     return $pages;
@@ -1175,11 +1184,11 @@ function oneclickvirt_ClientAreaOutput($params, $key)
         return ['template' => 'templates/nat.html', 'vars' => $vars];
     }
     if ($key === 'ipv6_acl') {
-        $savedIp = $service > 0 ? Db::name('host')->where('id', $service)->value('assignedips') : '';
-        $vars += [
-            'initial_network_type' => htmlspecialchars(oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
-            'initial_public_ipv6' => htmlspecialchars(oneclickvirt_savedIPv6($savedIp) ?: '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
-        ];
+        // Recheck on direct navigation; a stale tab URL is not capability.
+        $panel = oneclickvirt_ipv6Panel($params);
+        if ($panel === null) { return ''; }
+        $vars['initial_public_ipv6'] = htmlspecialchars(oneclickvirt_savedIPv6($panel['address'] ?? '') ?: '—',
+            ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         return ['template' => 'templates/ipv6.html', 'vars' => $vars];
     }
     return '';

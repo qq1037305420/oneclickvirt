@@ -105,13 +105,37 @@ func (s *Service) AllocateIPv6Address(providerID, instanceID uint) (string, erro
 }
 
 func (s *Service) AllocateIPv6AddressContext(ctx context.Context, providerID, instanceID uint) (string, error) {
-	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, false)
+	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, false, false)
 }
 
-// AllocateNativeIPv6AddressContext never consumes a tunnel binding for a
-// device attached to a physical uplink.
-func (s *Service) AllocateNativeIPv6AddressContext(ctx context.Context, providerID, instanceID uint) (string, error) {
-	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, true)
+const (
+	IndependentIPv6Reserved = "reserved"
+	IndependentIPv6Ready    = "ready"
+)
+
+// ReserveIndependentIPv6 never consumes an existing tunnel binding. Reusing
+// an unmarked allocation is only for retries from the older IPv4-only addon.
+func (s *Service) ReserveIndependentIPv6(ctx context.Context, providerID, instanceID uint, reuseUnmarked bool) (string, error) {
+	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, true, reuseUnmarked)
+}
+
+func IPv6Binding(db *gorm.DB, providerID, instanceID uint) (providerModel.ProviderIPv6Pool, error) {
+	var entry providerModel.ProviderIPv6Pool
+	err := db.Where("provider_id = ? AND instance_id = ? AND is_allocated = ? AND is_reserved = ? AND deleted_at IS NULL",
+		providerID, instanceID, true, false).Take(&entry).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = nil
+	}
+	return entry, err
+}
+
+// NativeIPv6Configured is intentionally independent of remaining capacity.
+func NativeIPv6Configured(db *gorm.DB, providerID uint) (bool, error) {
+	var count int64
+	err := nativeIPv6PoolOnly(db.Model(&providerModel.ProviderIPv6Pool{})).
+		Where("provider_id = ? AND deleted_at IS NULL AND is_reserved = ? AND pending_retire = ?", providerID, false, false).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func nativeIPv6PoolOnly(db *gorm.DB) *gorm.DB {
@@ -128,7 +152,7 @@ func NativeIPv6Available(db *gorm.DB, providerID, instanceID uint) (bool, error)
 	return count > 0, err
 }
 
-func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, instanceID uint, nativeOnly bool) (string, error) {
+func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, instanceID uint, nativeOnly, reuseUnmarked bool) (string, error) {
 	db := s.database()
 	if db == nil {
 		return "", fmt.Errorf("数据库连接不可用")
@@ -150,6 +174,10 @@ func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, in
 			return "", err
 		}
 		var allocated string
+		state := ""
+		if nativeOnly {
+			state = IndependentIPv6Reserved
+		}
 		advancedCursor := false
 		exhausted := false
 		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -170,6 +198,14 @@ func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, in
 				}
 				if err := validateNativePoolEntry(network, existing); err != nil {
 					return err
+				}
+				if nativeOnly && existing.IndependentState == "" {
+					if !reuseUnmarked {
+						return fmt.Errorf("实例已有非按需分配的 IPv6 地址绑定")
+					}
+					if err := tx.Model(&existing).Update("independent_state", state).Error; err != nil {
+						return err
+					}
 				}
 				allocated = existing.Address
 				return nil
@@ -193,7 +229,7 @@ func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, in
 				}
 				update := tx.Model(&providerModel.ProviderIPv6Pool{}).
 					Where("id = ? AND is_allocated = ? AND is_reserved = ? AND pending_retire = ?", entry.ID, false, false, false).
-					Updates(map[string]interface{}{"is_allocated": true, "instance_id": instanceID})
+					Updates(map[string]interface{}{"is_allocated": true, "instance_id": instanceID, "independent_state": state})
 				if update.Error != nil {
 					return fmt.Errorf("分配IPv6地址失败: %w", update.Error)
 				}
@@ -262,7 +298,7 @@ func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, in
 				child := providerModel.ProviderIPv6Pool{
 					ProviderID: providerID, Address: candidate, PrefixLength: 128,
 					ParentID: &source.ID, IsAllocated: true, InstanceID: &instanceID,
-					TunnelID: source.TunnelID, Source: SourceRangeChild,
+					TunnelID: source.TunnelID, Source: SourceRangeChild, IndependentState: state,
 				}
 				createResult := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&child)
 				if createResult.Error != nil {
@@ -276,6 +312,9 @@ func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, in
 					var concurrent providerModel.ProviderIPv6Pool
 					if err := tx.Where("provider_id = ? AND instance_id = ? AND is_allocated = ? AND is_reserved = ? AND deleted_at IS NULL", providerID, instanceID, true, false).
 						First(&concurrent).Error; err == nil {
+						if nativeOnly && concurrent.IndependentState == "" {
+							return fmt.Errorf("IPv6 地址被另一个分配流程占用")
+						}
 						allocated = concurrent.Address
 					} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 						return fmt.Errorf("查询并发IPv6分配结果失败: %w", err)
@@ -447,7 +486,7 @@ func (s *Service) ReleaseIPv6WithDB(tx *gorm.DB, instanceID uint) error {
 		if !purge {
 			if err := tx.Model(&providerModel.ProviderIPv6Pool{}).
 				Where("id = ? AND is_allocated = ? AND is_reserved = ?", binding.ID, true, false).
-				Updates(map[string]interface{}{"is_allocated": false, "instance_id": nil}).Error; err != nil {
+				Updates(map[string]interface{}{"is_allocated": false, "instance_id": nil, "independent_state": ""}).Error; err != nil {
 				return fmt.Errorf("释放IPv6地址失败: %w", err)
 			}
 			continue

@@ -283,9 +283,6 @@ namespace {
     $dual = $params;
     $dual['configoptions'] += ['network_type'=>'nat_ipv4_ipv6','nat_limit'=>3,'udp_enabled'=>'true'];
     $onlyIPv6 = array_replace_recursive($dual, ['configoptions'=>['network_type'=>'ipv6_only']]);
-    check(isset(oneclickvirt_ClientArea($params)['ipv6_acl'], oneclickvirt_ClientArea($dual)['nat_acl'])
-        && !isset(oneclickvirt_ClientArea($onlyIPv6)['nat_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
-        'IPv4 products should be able to request IPv6, and IPv6-only products have no NAT tab');
     check(in_array('ipv6apply', oneclickvirt_AllowFunction()['client'], true)
         && !in_array('ipv6add', oneclickvirt_AllowFunction()['client'], true)
         && !in_array('ipv6del', oneclickvirt_AllowFunction()['client'], true),
@@ -429,9 +426,53 @@ namespace {
         'multiple exact instances on the same node must not fetch details or change the order');
     unset(\think\Db::$hostRows[900]);
     \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'test-841','domainstatus'=>'Active','dcimid'=>42];
+    $ipv4Only = array_replace_recursive($params, ['configoptions'=>['network_type'=>'nat_ipv4']]);
+    $before = count(Client::$requests);
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>false,'canApply'=>false,'status'=>'unsupported']]];
+    $tabs = oneclickvirt_ClientArea($ipv4Only + ['dcimid'=>999]);
+    check(isset($tabs['info'],$tabs['nat_acl']) && !isset($tabs['ipv6_acl'],$tabs['proxy_acl'])
+        && count(Client::$requests) === $before + 1
+        && end(Client::$requests)[0] === 'GET'
+        && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ipv6'
+        && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
+        'an IPv4-only node must hide the IPv6 tab without changing NAT or bypassing persisted binding');
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>true,'canApply'=>false,'status'=>'unavailable']]];
+    check(isset(oneclickvirt_ClientArea($ipv4Only)['ipv6_acl']),
+        'the IPv4-only instance must keep the tab if the node has an IPv6 pool but cannot currently allocate');
+    Client::$responses = [['code'=>200,'data'=>['status'=>'available','canApply'=>true]]];
+    check(!isset(oneclickvirt_ClientArea($dual)['ipv6_acl']),
+        'legacy response missing showPanel must not assume the product configuration proves IPv6 capability');
+    Client::$responses = [['code'=>500,'data'=>['showPanel'=>true]]];
+    check(!isset(oneclickvirt_ClientArea($onlyIPv6)['ipv6_acl']),
+        'even an IPv6-only product must not infer capability when the lookup fails');
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>true,'address'=>'2001:db8::41']]];
+    $tabs = oneclickvirt_ClientArea($onlyIPv6);
+    check(isset($tabs['ipv6_acl']) && !isset($tabs['nat_acl']),
+        'an IPv6-only product with a verified address still has no NAT tab');
+    Client::$responses = []; // Simulate a transport exception.
+    $tabs = oneclickvirt_ClientArea($dual);
+    check(isset($tabs['info'],$tabs['nat_acl']) && !isset($tabs['ipv6_acl']),
+        'transport errors must fail closed without removing the other tabs');
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>'true']]];
+    check(!isset(oneclickvirt_ClientArea($dual)['ipv6_acl']),
+        'only a boolean controller capability should display the tab');
+    \think\Db::$hostRows[841]['assignedips'] = '2001:db8::bad';
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>true,'address'=>'2001:db8::41','secret'=>'never-render']]];
+    $panel = oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl');
     check(oneclickvirt_ClientAreaOutput($dual, 'nat_acl')['template'] === 'templates/nat.html'
-        && oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl')['template'] === 'templates/ipv6.html',
-        'legacy NAT and IPv6 templates must remain separate');
+        && $panel['template'] === 'templates/ipv6.html'
+        && $panel['vars']['initial_public_ipv6'] === '2001:db8::41'
+        && strpos(json_encode($panel), 'never-render') === false,
+        'IPv6 panel must use the verified address rather than saved NAT IP or credentials');
+    Client::$responses = [['code'=>200,'data'=>['showPanel'=>false]]];
+    check(oneclickvirt_ClientAreaOutput($ipv4Only, 'ipv6_acl') === '',
+        'direct navigation cannot render the tab when the controller says unsupported');
+    Client::$responses = [];
+    $before = count(Client::$requests);
+    \think\Db::$hostRows[841]['dcimid'] = 0;
+    check(!isset(oneclickvirt_ClientArea($ipv4Only)['ipv6_acl']) && count(Client::$requests) === $before,
+        'no instance binding means no tab and no capability request');
+    \think\Db::$hostRows[841]['dcimid'] = 42;
     Client::$responses = [['code'=>200,'data'=>[['id'=>8,'hostPort'=>12443]]]];
     $before = count(Client::$requests);
     $ports = oneclickvirt_natlist($params + ['dcimid'=>999]);

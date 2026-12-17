@@ -20,7 +20,9 @@ type IndependentIPv6Provider interface {
 }
 
 const addonDevice = "ocv-ipv6"
-const addonNIC = "eth1"
+
+// LXCIndependentIPv6NIC is reported by the add-on API, not by the old NAT address selectors.
+const LXCIndependentIPv6NIC = "ocv6"
 
 var addonGuestName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`)
 var addonParentName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
@@ -54,6 +56,12 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 		return err
 	}
 	cur, exists := devices[addonDevice]
+	nic := LXCIndependentIPv6NIC
+	// The first release used eth1. Reconcile that device in place, and give
+	// new addons a dedicated name so legacy dual-stack eth1 remains untouched.
+	if exists && cur["name"] == "eth1" {
+		nic = "eth1"
+	}
 	var parent string
 	if exists {
 		parent = cur["parent"]
@@ -82,15 +90,15 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 	matches := func(d map[string]string) bool {
 		parsed, err := netip.ParseAddr(d["ipv6.address"])
 		return err == nil && parsed == address && d["type"] == "nic" && d["nictype"] == "routed" &&
-			d["parent"] == parent && d["name"] == addonNIC && d["ipv4.address"] == ""
+			d["parent"] == parent && d["name"] == nic && d["ipv4.address"] == ""
 	}
 	if exists && !matches(cur) {
 		return errors.New("容器已有冲突的 IPv6 网卡，未覆盖现有配置")
 	}
 	if !exists {
 		for name, d := range devices {
-			if name == addonNIC || d["name"] == addonNIC {
-				return errors.New("容器已有 eth1 网卡，未覆盖现有配置")
+			if name == nic || d["name"] == nic {
+				return errors.New("容器已有同名网卡，未覆盖现有配置")
 			}
 		}
 		addrs, addrErr := run(ctx, "LC_ALL=C NO_COLOR=1 ip -j -6 addr show")
@@ -111,7 +119,7 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 			}
 		}
 		if _, err := run(ctx, cli+" config device add "+guest+" "+addonDevice+
-			" nic nictype=routed name="+addonNIC+" parent="+parent+
+			" nic nictype=routed name="+nic+" parent="+parent+
 			" ipv6.address="+address.String()+" ipv6.gateway=auto"); err != nil {
 			return errors.New("节点未确认 IPv6 网卡挂载，地址已保留")
 		}
@@ -123,7 +131,7 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 	// Verify the guest actually has the address and a usable route with
 	// that source. Config/device output alone is not evidence of attachment.
 	for n := 0; n < 5; n++ {
-		out, err := run(ctx, cli+" exec "+guest+" -- ip -j -6 addr show dev "+addonNIC+" scope global")
+		out, err := run(ctx, cli+" exec "+guest+" -- ip -j -6 addr show dev "+nic+" scope global")
 		var links []struct {
 			AddrInfo []struct {
 				Local string
@@ -135,7 +143,7 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 				for _, info := range link.AddrInfo {
 					ip, err := netip.ParseAddr(info.Local)
 					if err == nil && ip == address && !containsIPv6Flag(info.Flags, "tentative") && !containsIPv6Flag(info.Flags, "dadfailed") {
-						if _, err := run(ctx, cli+" exec "+guest+" -- ip -6 route get 2606:4700:4700::1111 from "+address.String()+" oif "+addonNIC); err == nil {
+						if _, err := run(ctx, cli+" exec "+guest+" -- ip -6 route get 2606:4700:4700::1111 from "+address.String()+" oif "+nic); err == nil {
 							return nil
 						}
 					}

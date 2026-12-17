@@ -159,7 +159,7 @@ func (l *LXDProvider) apiDiscoverInstances(ctx context.Context) ([]provider.Disc
 			sort.Strings(networkNames)
 			for _, netName := range networkNames {
 				netInfo := inst.State.Network[netName]
-				if netName == "lo" {
+				if netName == "lo" || netName == provider.LXCIndependentIPv6NIC {
 					continue
 				}
 
@@ -346,7 +346,7 @@ func (l *LXDProvider) sshDiscoverInstances(ctx context.Context) ([]provider.Disc
 			sort.Strings(networkNames)
 			for _, netName := range networkNames {
 				netInfo := inst.State.Network[netName]
-				if netName == "lo" {
+				if netName == "lo" || netName == provider.LXCIndependentIPv6NIC {
 					continue
 				}
 

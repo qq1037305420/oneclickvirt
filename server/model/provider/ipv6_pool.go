@@ -27,11 +27,14 @@ type ProviderIPv6Pool struct {
 	// Instance IDs are globally unique. Keeping the nullable binding unique
 	// prevents concurrent retries from assigning two live IPv6 rows to the same
 	// instance; MySQL still permits any number of NULL values after release.
-	InstanceID *uint      `json:"instance_id" gorm:"uniqueIndex:idx_provider_ipv6_instance"`
-	Source     string     `json:"source" gorm:"size:32;not null;default:manual;index"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	DeletedAt  *time.Time `json:"-" gorm:"index"`
+	// IndependentState records the separately routed NIC independently of the
+	// guest's original IPv6/NAT fields and the lifetime of its task.
+	IndependentState string     `json:"-" gorm:"size:12;not null;default:''"`
+	InstanceID       *uint      `json:"instance_id" gorm:"uniqueIndex:idx_provider_ipv6_instance"`
+	Source           string     `json:"source" gorm:"size:32;not null;default:manual;index"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	DeletedAt        *time.Time `json:"-" gorm:"index"`
 }
 
 func (ProviderIPv6Pool) TableName() string { return "provider_ipv6_pools" }

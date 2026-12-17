@@ -68,6 +68,7 @@ type ResetTaskContext struct {
 	NewPublicIPv6          string
 	OldIPv4BindingID       uint
 	OldAllocatedIPv4       string
+	OldIndependentIPv6     bool
 	OldAllocatedIPv6       string
 	NewAllocatedIPv6       string
 	NewIPv6Metadata        ipv6PoolService.IPv6AllocationMetadata
@@ -363,6 +364,7 @@ func (s *TaskService) resetTask_Prepare(ctx context.Context, task *adminModel.Ta
 			resetCtx.Provider.ID, resetCtx.Instance.ID, true).First(&ipv6Binding)
 		if bindingResult.Error == nil {
 			resetCtx.OldAllocatedIPv6 = ipv6Binding.Address
+			resetCtx.OldIndependentIPv6 = ipv6Binding.IndependentState != ""
 		} else if !errors.Is(bindingResult.Error, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("获取实例IPv6地址池绑定失败: %v", bindingResult.Error)
 		}
@@ -418,9 +420,10 @@ func (s *TaskService) resetTask_Prepare(ctx context.Context, task *adminModel.Ta
 	if err != nil {
 		return err
 	}
-	// An IPv4-only create does not reattach an on-demand IPv6 routed NIC.
-	// Fail before deleting the guest, even if the attachment was uncertain.
-	if resetCtx.OldAllocatedIPv6 != "" && SupportsIndependentIPv6Network(resetCtx.Provider, resetCtx.Instance) {
+	// Reinstall does not reattach an on-demand NIC, even if attachment was
+	// uncertain. Keep the old IPv4-only guard for pre-upgrade reservations.
+	if resetCtx.OldIndependentIPv6 || (resetCtx.OldAllocatedIPv6 != "" &&
+		SupportsIndependentIPv6Network(resetCtx.Provider, resetCtx.Instance) && IPv4OnlyIndependentIPv6Network(resetCtx.Instance)) {
 		return fmt.Errorf("实例已有独立 IPv6 绑定，当前不支持保留该绑定重装")
 	}
 	if utils.NetworkTypeHasIPv6(resetCtx.Instance.NetworkType) && !ipv6PoolService.SupportsStaticIPv6(resetCtx.Provider.Type) {

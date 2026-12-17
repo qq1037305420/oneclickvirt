@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"oneclickvirt/global"
+	"oneclickvirt/provider"
 	"oneclickvirt/utils"
 
 	"go.uber.org/zap"
@@ -153,7 +154,7 @@ func (l *LXDProvider) GetInstanceIPv6Context(ctx context.Context, instanceName s
 		}
 	}
 	// 获取实例的内网IPv6地址
-	ipv6Cmd := fmt.Sprintf("lxc list %s --format=json | jq -r '.[0].state.network | to_entries[]?.value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address' 2>/dev/null", shellSingleQuote(instanceName))
+	ipv6Cmd := fmt.Sprintf("lxc list %s --format=json | jq -r '.[0].state.network | to_entries[]? | select(.key!=\"%s\") | .value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address' 2>/dev/null", shellSingleQuote(instanceName), provider.LXCIndependentIPv6NIC)
 	ipv6Output, err := l.sshClient.ExecuteContext(ctx, ipv6Cmd)
 	if err != nil {
 		return "", fmt.Errorf("获取IPv6地址失败: %w", err)
@@ -310,7 +311,7 @@ func (l *LXDProvider) getContainerIPv6(ctx context.Context, containerName string
 	// profile address normally lives on eth0.  Looking at eth0 only makes the
 	// IPv6 port-mapping path fail after the device has already been created.
 	// Keep the query local to the instance and accept either interface.
-	cmd := fmt.Sprintf("lxc list %s --format=json | jq -r '.[0].state.network | to_entries[]?.value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address'", shellSingleQuote(containerName))
+	cmd := fmt.Sprintf("lxc list %s --format=json | jq -r '.[0].state.network | to_entries[]? | select(.key!=\"%s\") | .value.addresses[]? | select(.family==\"inet6\" and .scope==\"global\") | .address'", shellSingleQuote(containerName), provider.LXCIndependentIPv6NIC)
 	var lastOutput string
 	var lastErr error
 	// DHCPv6/SLAAC leases can appear well after the runtime reports RUNNING,

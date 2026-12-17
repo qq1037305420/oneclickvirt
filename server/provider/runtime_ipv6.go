@@ -20,7 +20,10 @@ func InstanceIPv6FromRuntimeState(state map[string]interface{}) string {
 		public  bool
 	}
 	var candidates []candidate
-	for _, raw := range network {
+	for name, raw := range network {
+		if name == LXCIndependentIPv6NIC {
+			continue
+		}
 		iface, _ := raw.(map[string]interface{})
 		addresses, _ := iface["addresses"].([]interface{})
 		for _, rawAddress := range addresses {

@@ -147,7 +147,7 @@ func (i *IncusProvider) apiDiscoverInstances(ctx context.Context) ([]provider.Di
 			sort.Strings(networkNames)
 			for _, netName := range networkNames {
 				netInfo := inst.State.Network[netName]
-				if netName == "lo" {
+				if netName == "lo" || netName == provider.LXCIndependentIPv6NIC {
 					continue
 				}
 
@@ -320,7 +320,7 @@ func (i *IncusProvider) sshDiscoverInstances(ctx context.Context) ([]provider.Di
 			sort.Strings(networkNames)
 			for _, netName := range networkNames {
 				netInfo := inst.State.Network[netName]
-				if netName == "lo" {
+				if netName == "lo" || netName == provider.LXCIndependentIPv6NIC {
 					continue
 				}
 
