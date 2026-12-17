@@ -44,6 +44,7 @@ jobs:
           php -v
           php -l oneclickvirt.php
           php integrations/mofang/tests/module_test.php
+          node integrations/mofang/tests/templates_test.cjs
 
   package:
     name: Preview package (Linux amd64)

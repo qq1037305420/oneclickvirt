@@ -601,7 +601,10 @@ function oneclickvirt_getinfo($params)
 {
     $res = oneclickvirt_provision($params);
     if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '实例未就绪。');
+        if ((int) ($res['code'] ?? 0) === 404) {
+            return oneclickvirt_reply(false, '此订单尚未关联当前账号的开通记录。仅显示魔方已保存的信息。');
+        }
+        return oneclickvirt_reply(false, $res['msg'] ?? '实例未就绪。');
     }
     $vm = $res['data']['instance'];
     $base = '/api/v1/provisions/' . $res['data']['provisionId'];
@@ -639,8 +642,27 @@ function oneclickvirt_ClientArea($params)
 
 function oneclickvirt_ClientAreaOutput($params, $key)
 {
-    $vars = ['service_id' => (int) ($params['hostid'] ?? 0)];
+    $service = (int) ($params['hostid'] ?? 0);
+    $vars = ['service_id' => $service];
     if ($key === 'info') {
+        // Render saved order info before JavaScript runs, without querying the
+        // remote panel or rendering any credential on this path.
+        $saved = $service > 0 ? Db::name('host')->where('id', $service)
+            ->field('domain,domainstatus,dedicatedip,assignedips,port,username')->find() : null;
+        $domain = $saved['domain'] ?? $params['domain'] ?? '';
+        $values = [
+            'instance_name' => is_array($domain) ? reset($domain) : $domain,
+            'status_text' => $saved['domainstatus'] ?? $params['domainstatus'] ?? '',
+            'ip_address' => $saved['dedicatedip'] ?? $params['dedicatedip'] ?? '',
+            'public_ipv6' => $saved['assignedips'] ?? $params['assignedips'] ?? '',
+            'network_type' => $params['configoptions']['network_type'] ?? '',
+            'ssh_port' => (int) ($saved['port'] ?? 0) ?: '',
+            'username' => $saved['username'] ?? $params['username'] ?? '',
+        ];
+        foreach ($values as $name => $value) {
+            // These strings are used as HTML text, never as script or supplied markup.
+            $vars['initial_' . $name] = htmlspecialchars((string) ($value ?: '—'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        }
         return ['template' => 'templates/info.html', 'vars' => $vars];
     }
     if ($key === 'proxy_acl') {

@@ -235,6 +235,19 @@ namespace {
     $dual['configoptions'] += ['network_type'=>'nat_ipv4_ipv6','nat_limit'=>3,'udp_enabled'=>'true'];
     check(isset(oneclickvirt_ClientArea($dual)['ipv6_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
         'IPv6 tab or opt-in proxy behavior changed');
+    // Magic Finance can render the fragment before it executes any scripts.
+    \think\Db::$hostRows[841] = ['domain'=>'<billing-item>', 'domainstatus'=>'Active',
+        'dedicatedip'=>'192.0.2.41', 'port'=>22022, 'username'=>'test-login', 'password'=>'never-render-this'];
+    $before = count(Client::$requests);
+    $fragment = oneclickvirt_ClientAreaOutput($params, 'info');
+    check($fragment['template'] === 'templates/info.html' && $fragment['vars']['initial_instance_name'] === '&lt;billing-item&gt;'
+        && $fragment['vars']['initial_ssh_port'] === '22022' && $fragment['vars']['initial_ip_address'] === '192.0.2.41'
+        && strpos(json_encode($fragment), 'never-render-this') === false && count(Client::$requests) === $before,
+        'initial render must safely use saved order data without a network request or password');
+    Client::$responses = [['code'=>404,'msg'=>'Provision or provider not found.']];
+    $missing = oneclickvirt_getinfo($params);
+    check($missing['status'] === 'error' && strpos($missing['msg'], '尚未关联') !== false,
+        'old orders without a provision record must explain why live data is unavailable');
     $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'udp'];
     $before = count(Client::$requests);
     check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,

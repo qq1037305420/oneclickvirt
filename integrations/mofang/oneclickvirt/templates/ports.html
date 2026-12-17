@@ -1,4 +1,4 @@
-<section data-ocv-id="{$service_id}" data-ocv-prefix="{$mapping_prefix}" data-ocv-udp="{$udp_enabled}" data-ocv-api="{$MODULE_CUSTOM_API}">
+<section data-ocv-view="ports" data-ocv-id="{$service_id}" data-ocv-prefix="{$mapping_prefix}" data-ocv-udp="{$udp_enabled}" data-ocv-api="{$MODULE_CUSTOM_API}">
     <p>手动端口总上限：{$nat_limit_text}</p>
     <p data-ipv6 hidden></p>
     <form>
@@ -8,65 +8,78 @@
         <button type="submit">添加</button><button type="button" data-refresh>刷新</button>
     </form>
     <p role="status"></p>
-    <table class="table"><thead><tr><th>公网端口</th><th>实例端口</th><th>协议</th><th>IPv6</th><th>状态</th><th>备注</th><th>操作</th></tr></thead><tbody></tbody></table>
+    <table class="table"><thead><tr><th>公网端口</th><th>实例端口</th><th>协议</th><th>IPv6</th><th>状态</th><th>备注</th><th>操作</th></tr></thead><tbody><tr><td colspan="7">端口规则等待加载</td></tr></tbody></table>
 </section>
 <script>
-(function (panel) {
-    const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
-    if (panel.dataset.ocvUdp === '1') {
-        form.elements.protocol.add(new Option('UDP', 'udp'));
-        form.elements.protocol.add(new Option('TCP+UDP', 'both'));
-    }
-    async function call(op, fields) {
-        const url = new URL(panel.dataset.ocvApi, location.href);
-        if (url.origin !== location.origin || !url.pathname.includes('/provision/custom')) throw new Error('模块地址无效');
-        const body = new URLSearchParams(fields || {});
-        body.set('id', panel.dataset.ocvId);
-        body.set('func', op === 'getinfo' ? op : panel.dataset.ocvPrefix + op);
-        const response = await fetch(url, {method:'POST', body, credentials:'same-origin',referrerPolicy:'no-referrer', redirect:'error'});
-        const result = await response.json();
-        if (!response.ok || !['success', 200].includes(result.status)) throw new Error(result.msg || '操作失败');
-        return result;
-    }
-    async function refresh() {
-        const result = await call('list'), list = panel.querySelector('tbody');
-        list.replaceChildren();
-        for (const rule of result.data || []) {
-            const row = list.insertRow();
-            [rule.hostPortEnd > rule.hostPort ? rule.hostPort + '–' + rule.hostPortEnd : rule.hostPort, rule.guestPort,
-             rule.protocol, rule.ipv6Enabled ? (rule.ipv6Address || '已启用') : '—', rule.status, rule.description]
-                .forEach(value => { row.insertCell().textContent = value == null ? '' : value; });
-            const cell = row.insertCell();
-            if (!rule.isAutomatic && !['pending','deleting'].includes(rule.status)) {
-                const button = document.createElement('button');
-                button.type = 'button'; button.textContent = '删除';
-                button.onclick = async function () {
-                    if (!window.confirm('删除这条端口映射？')) return;
-                    button.disabled = true;
-                    try { status.textContent = (await call('del', {portId:rule.id})).msg; await refresh(); }
-                    catch (e) { status.textContent = e.message; button.disabled = false; }
-                };
-                cell.appendChild(button);
+(function () {
+    function mount(panel) {
+        panel.dataset.ocvMounted = '1';
+        const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
+        if (panel.dataset.ocvUdp === '1') {
+            form.elements.protocol.add(new Option('UDP', 'udp'));
+            form.elements.protocol.add(new Option('TCP+UDP', 'both'));
+        }
+        async function call(op, fields) {
+            const url = new URL(panel.dataset.ocvApi, location.href);
+            const route = /(?:^|\/)provision\/custom(?:\/|$)/i;
+            if (url.origin !== location.origin || !(route.test(url.pathname) || route.test(url.searchParams.get('s') || ''))) {
+                throw new Error('魔方实例操作地址无效');
+            }
+            const body = new URLSearchParams(fields || {});
+            body.set('func', op === 'getinfo' ? op : panel.dataset.ocvPrefix + op);
+            const response = await fetch(url, {method:'POST', body, credentials:'same-origin',referrerPolicy:'no-referrer', redirect:'error'});
+            let result = await response.json();
+            if (String(result.status) === '200' && result.data && result.data.status) result = result.data;
+            if (!response.ok || !['success', '200'].includes(String(result.status))) throw new Error(result.msg || '操作失败');
+            return result;
+        }
+        async function refresh() {
+            const result = await call('list'), list = panel.querySelector('tbody');
+            list.replaceChildren();
+            const rules = (result.data || []).filter(rule => panel.dataset.ocvPrefix !== 'ipv6' || rule.ipv6Enabled);
+            if (!rules.length) {
+                const cell = list.insertRow().insertCell();
+                cell.colSpan = 7; cell.textContent = '暂无端口规则';
+            }
+            for (const rule of rules) {
+                const row = list.insertRow();
+                [rule.hostPortEnd > rule.hostPort ? rule.hostPort + '–' + rule.hostPortEnd : rule.hostPort, rule.guestPort,
+                 rule.protocol, rule.ipv6Enabled ? (rule.ipv6Address || '已启用') : '—', rule.status, rule.description]
+                    .forEach(value => { row.insertCell().textContent = value == null ? '' : value; });
+                const cell = row.insertCell();
+                if (!rule.isAutomatic && !['pending','deleting'].includes(rule.status)) {
+                    const button = document.createElement('button');
+                    button.type = 'button'; button.textContent = '删除';
+                    button.onclick = async function () {
+                        if (!window.confirm('删除这条端口映射？')) return;
+                        button.disabled = true;
+                        try { status.textContent = (await call('del', {portId:rule.id})).msg; await refresh(); }
+                        catch (e) { status.textContent = e.message; button.disabled = false; }
+                    };
+                    cell.appendChild(button);
+                }
             }
         }
+        async function load() { try { await refresh(); } catch (e) { status.textContent = e.message; } }
+        panel.querySelector('[data-refresh]').onclick = load;
+        form.onsubmit = async function (e) {
+            e.preventDefault();
+            const button = form.querySelector('[type=submit]');
+            button.disabled = true;
+            try { status.textContent = (await call('add', new FormData(form))).msg; form.reset(); await refresh(); }
+            catch (e) { status.textContent = e.message; } finally { button.disabled = false; }
+        };
+        if (panel.dataset.ocvPrefix === 'ipv6') {
+            const info = panel.querySelector('[data-ipv6]');
+            info.hidden = false;
+            call('getinfo').then(result => {
+                const data = result.data || {};
+                info.textContent = '公网 IPv6：' + (data.public_ipv6 || '—') + '；实例 IPv6：' + (data.ipv6_address || '—');
+            }).catch(() => { info.textContent = 'IPv6 地址暂不可用'; });
+        }
+        load();
     }
-    async function load() { try { await refresh(); } catch (e) { status.textContent = e.message; } }
-    panel.querySelector('[data-refresh]').onclick = load;
-    form.onsubmit = async function (e) {
-        e.preventDefault();
-        const button = form.querySelector('[type=submit]');
-        button.disabled = true;
-        try { status.textContent = (await call('add', new FormData(form))).msg; form.reset(); await refresh(); }
-        catch (e) { status.textContent = e.message; } finally { button.disabled = false; }
-    };
-    if (panel.dataset.ocvPrefix === 'ipv6') {
-        const info = panel.querySelector('[data-ipv6]');
-        info.hidden = false;
-        call('getinfo').then(result => {
-            const data = result.data || {};
-            info.textContent = '公网 IPv6：' + (data.public_ipv6 || '—') + '；实例 IPv6：' + (data.ipv6_address || '—');
-        }).catch(() => { info.textContent = 'IPv6 地址暂不可用'; });
-    }
-    load();
-}(document.currentScript.previousElementSibling));
+    // 魔方可能把片段的脚本移到别处执行，不能依赖 currentScript 的位置。
+    document.querySelectorAll('[data-ocv-view="ports"]:not([data-ocv-mounted])').forEach(mount);
+}());
 </script>

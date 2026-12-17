@@ -12,7 +12,9 @@
    oneclickvirt/
    ├── oneclickvirt.php
    └── templates/
-       └── info.html
+       ├── info.html
+       ├── ports.html
+       └── proxy.html
    ```
 
    沿用魔方自带的 ThinkPHP、Guzzle 和加密函数。测试文件不用复制。
@@ -25,6 +27,8 @@
    节点设为双向、倍率 1、每月 1 日重置；需要超额停机时设为 `stop`。
 4. 用新订单开通。定时任务通过 `oneclickvirt_FiveMinuteCron()` 收尾；
    部署仍需把该函数接到魔方现有的 cron 钩子。也可以点「同步状态」。
+   「实例信息」会先显示魔方已保存的数据；NAT、IPv6 和流量通过当前订单的开通记录刷新。
+   没有关联开通记录的旧订单不会按名称自动认领。
    用「VNC」操作跳转到 OneClickVirt。管理员用自己的 OneClickVirt 账号登录后，
    在已有控制台里选择 VNC 或节点提供的容器/串口终端。这不是客户免登录入口。
 
@@ -60,6 +64,7 @@
 ```sh
 php -l oneclickvirt.php
 php integrations/mofang/tests/module_test.php
+node integrations/mofang/tests/templates_test.cjs
 ```
 
 ## 重置实例密码
