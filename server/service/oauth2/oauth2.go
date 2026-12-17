@@ -418,21 +418,19 @@ func (s *Service) HandleCallback(providerID uint, code string) (*user.User, stri
 		return nil, "", common.NewError(common.CodeOAuth2Failed, "用户信息格式错误")
 	}
 
-	// 检查用户是否已存在
+	// OAuth2 is sign-in for an already linked operator, not another way
+	// to register a tenant account or grant operator access.
 	var existingUser user.User
-	err = global.APP_DB.Where(&user.User{OAuth2ProviderID: providerID, OAuth2UID: userInfo.ID}).First(&existingUser).Error
-	isUserExists := err == nil
-
-	// 如果用户不存在且已达到注册限制，拒绝注册
-	if !isUserExists && provider.MaxRegistrations > 0 && provider.CurrentRegistrations >= provider.MaxRegistrations {
-		return nil, "", common.NewError(common.CodeOAuth2RegistrationLimit, fmt.Sprintf("%s 注册已达限制", provider.DisplayName))
-	}
-
-	// 查找或创建用户
-	usr, isNewUser, err := s.FindOrCreateUser(provider, userInfo)
+	err = global.APP_DB.Where("oauth2_provider_id = ? AND oauth2_uid = ?", providerID, userInfo.ID).
+		Where("user_type IN ? AND status = ?", []string{"admin", "normal_admin"}, 1).
+		First(&existingUser).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", common.NewError(common.CodeForbidden, "OAuth2 account is not linked to an active administrator")
+		}
 		return nil, "", err
 	}
+	usr := &existingUser
 
 	// 生成JWT令牌
 	jwtToken, err := utils.GenerateToken(usr.ID, usr.Username, usr.UserType)
@@ -444,16 +442,6 @@ func (s *Service) HandleCallback(providerID uint, code string) (*user.User, stri
 	// 更新最后登录时间
 	if err := utils.UpdateLastLogin(usr.ID); err != nil && global.APP_LOG != nil {
 		global.APP_LOG.Warn("更新OAuth2最后登录时间失败", zap.Uint("userID", usr.ID), zap.Error(err))
-	}
-
-	// 如果是新用户，更新提供商的注册计数
-	if isNewUser {
-		global.APP_DB.Model(&oauth2Model.OAuth2Provider{}).
-			Where("id = ?", providerID).
-			Updates(map[string]interface{}{
-				"current_registrations": gorm.Expr("current_registrations + 1"),
-				"total_users":           gorm.Expr("total_users + 1"),
-			})
 	}
 
 	return usr, jwtToken, nil

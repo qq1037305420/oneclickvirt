@@ -48,6 +48,11 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	if user.UserType != "admin" && user.UserType != "normal_admin" {
+		common.ResponseWithError(c, common.NewError(common.CodeInvalidCredentials))
+		return
+	}
+
 	global.APP_LOG.Info("用户登录成功",
 		zap.String("username", utils.SanitizeUserInput(req.Username)),
 		zap.Uint("user_id", user.ID),
@@ -107,56 +112,6 @@ func ResetPassword(c *gin.Context) {
 		return
 	}
 	common.ResponseSuccess(c, nil, "密码重置成功，新密码已发送到您绑定的通信渠道")
-}
-
-// Register 用户注册
-// @Summary 用户注册
-// @Description 创建新用户账户
-// @Tags 认证管理
-// @Accept json
-// @Produce json
-// @Param request body auth.RegisterRequest true "注册请求参数"
-// @Success 200 {object} common.Response{data=object} "注册成功，返回用户信息和token"
-// @Failure 400 {object} common.Response "请求参数错误或注册失败"
-// @Router /auth/register [post]
-func Register(c *gin.Context) {
-	var req auth.RegisterRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithError(c, common.NewError(common.CodeValidationError, err.Error()))
-		return
-	}
-
-	global.APP_LOG.Debug("收到注册请求",
-		zap.String("username", utils.SanitizeUserInput(req.Username)),
-		zap.String("captchaId", req.CaptchaId),
-		zap.Bool("captchaProvided", req.Captcha != ""),
-		zap.Bool("inviteCodeProvided", req.InviteCode != ""),
-		zap.String("registerType", req.RegisterType))
-
-	authService := auth2.AuthService{}
-	user, token, err := authService.RegisterAndLogin(req, c.ClientIP(), c.GetHeader("User-Agent"))
-	if err != nil {
-		global.APP_LOG.Warn("用户注册失败",
-			zap.String("username", utils.SanitizeUserInput(req.Username)),
-			zap.String("error", err.Error()),
-			zap.String("ip", c.ClientIP()))
-
-		// 使用认证验证服务分类错误
-		authValidationService := auth2.AuthValidationService{}
-		appErr := authValidationService.ClassifyAuthError(err)
-		common.ResponseWithError(c, appErr)
-		return
-	}
-
-	global.APP_LOG.Info("用户注册成功",
-		zap.String("username", utils.SanitizeUserInput(req.Username)),
-		zap.Uint("user_id", user.ID),
-		zap.String("ip", c.ClientIP()))
-
-	common.ResponseSuccess(c, gin.H{
-		"user":  user,
-		"token": token,
-	}, "注册成功")
 }
 
 // GetCaptcha 获取验证码

@@ -1,4 +1,4 @@
-export const INIT_STEPS = Object.freeze(['database', 'admin', 'user'])
+export const INIT_STEPS = Object.freeze(['database', 'admin'])
 
 const isBlank = (value) => value == null || (typeof value === 'string' && value.trim() === '')
 
@@ -63,13 +63,6 @@ export const fillInitDefaults = ({
     changed = fillAccountDefaults(initForm.admin, {
       username: 'admin',
       email: 'admin@spiritlhl.net'
-    }, generatePassword) || changed
-  }
-
-  if (activeIndex <= INIT_STEPS.indexOf('user')) {
-    changed = fillAccountDefaults(initForm.user, {
-      username: 'testuser',
-      email: 'user@spiritlhl.net'
     }, generatePassword) || changed
   }
 

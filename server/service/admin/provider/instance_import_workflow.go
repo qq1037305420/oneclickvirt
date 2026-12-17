@@ -2,17 +2,14 @@ package provider
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"fmt"
-	"math/big"
 	"sync"
 	"time"
 
 	"oneclickvirt/global"
 	"oneclickvirt/model/common"
 	providerModel "oneclickvirt/model/provider"
-	systemModel "oneclickvirt/model/system"
+
 	"oneclickvirt/provider"
 	"oneclickvirt/utils"
 
@@ -468,73 +465,6 @@ func (s *Service) ImportDiscoveredInstances(ctx context.Context, options ImportO
 						importDetail.Status = "failed"
 						result.Errors = append(result.Errors, fmt.Sprintf("导入实例 %s 失败: %v", discovered.Name, err))
 					}
-					result.ImportedDetails = append(result.ImportedDetails, importDetail)
-					continue
-				}
-
-				// 为导入的实例自动生成 ORI 前缀兑换码（一对一绑定，状态直接为 pending_use）
-				const oriCharset = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-				var oriCode string
-				var redemptionErr error
-				for oriAttempt := 0; oriAttempt < 10; oriAttempt++ {
-					buf := make([]byte, 13)
-					for j := range buf {
-						n, randErr := rand.Int(rand.Reader, big.NewInt(int64(len(oriCharset))))
-						if randErr != nil {
-							redemptionErr = fmt.Errorf("生成ORI兑换码随机值失败: %w", randErr)
-							break
-						}
-						buf[j] = oriCharset[n.Int64()]
-					}
-					if redemptionErr != nil {
-						break
-					}
-					candidate := "ORI" + string(buf)
-					var existingOriCode systemModel.RedemptionCode
-					lookupErr := tx.Where("code = ?", candidate).First(&existingOriCode).Error
-					if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-						oriCode = candidate
-						break
-					} else if lookupErr != nil {
-						redemptionErr = fmt.Errorf("检查ORI兑换码唯一性失败: %w", lookupErr)
-						break
-					}
-				}
-				if redemptionErr == nil && oriCode != "" {
-					instanceType := discovered.InstanceType
-					if instanceType == "" {
-						instanceType = "container"
-					}
-					oriRedemptionCode := systemModel.RedemptionCode{
-						Code:         oriCode,
-						Status:       systemModel.RedemptionStatusPendingUse,
-						ProviderID:   options.ProviderID,
-						ProviderName: providerInfo.Name,
-						InstanceType: instanceType,
-						InstanceID:   &instance.ID,
-						CreatedBy:    adminUserID,
-						Remark:       "节点导入自动生成",
-						GpuEnabled:   gpuEnabled,
-						GpuDeviceIds: gpuDeviceIDs,
-					}
-					if createCodeErr := tx.Create(&oriRedemptionCode).Error; createCodeErr != nil {
-						redemptionErr = fmt.Errorf("创建ORI兑换码失败: %w", createCodeErr)
-					} else {
-						global.APP_LOG.Debug("为导入实例自动生成ORI兑换码",
-							zap.Uint("instanceId", instance.ID),
-							zap.Uint("redemptionCodeID", oriRedemptionCode.ID))
-					}
-				} else if redemptionErr == nil {
-					redemptionErr = fmt.Errorf("无法生成唯一ORI兑换码")
-				}
-				if redemptionErr != nil {
-					if rollbackErr := rollbackImportedInstance(tx, savepoint); rollbackErr != nil {
-						return rollbackErr
-					}
-					result.FailedCount++
-					importDetail.Status = "failed"
-					importDetail.Error = redemptionErr.Error()
-					result.Errors = append(result.Errors, fmt.Sprintf("导入实例 %s 失败: %v", discovered.Name, redemptionErr))
 					result.ImportedDetails = append(result.ImportedDetails, importDetail)
 					continue
 				}

@@ -3,7 +3,13 @@ name: Build tested Provision preview
   workflow_dispatch: {}
   push:
     branches: [main]
-    paths: [.github/workflows/provision-package.yml]
+    paths:
+      - '.github/workflows/**'
+      - 'server/**'
+      - 'web/**'
+      - 'scripts/**'
+      - 'integrations/mofang/**'
+      - 'oneclickvirt.php'
 
 concurrency:
   group: tested-provision-preview-${{ github.ref }}

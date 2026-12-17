@@ -1,8 +1,7 @@
 import { onBeforeUnmount, ref, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { getAllInstances, getAdminInstance, adminInstanceAction, adminBatchInstanceAction, resetInstancePassword, getAdminInstanceNewPassword, setInstanceExpiry, freezeInstance, unfreezeInstance, getUserList, createAdminInstanceShare } from '@/api/admin'
-import { adminTransferInstance } from '@/api/features'
+import { getAllInstances, getAdminInstance, adminInstanceAction, adminBatchInstanceAction, resetInstancePassword, getAdminInstanceNewPassword, setInstanceExpiry, freezeInstance, unfreezeInstance, createAdminInstanceShare } from '@/api/admin'
 import { useSSHStore } from '@/pinia/modules/ssh'
 import { normalizeShareURL, showShareLinkDialog } from '@/utils/share-link'
 import { canOpenInstanceDetail, getInstanceBusyMessage, isInstanceBusy } from '@/utils/instance-status'
@@ -29,11 +28,6 @@ export function useInstanceManagement() {
   const batchActionLoading = ref(false)
   const showPassword = ref(false)
   const selectedInstances = ref([])
-  const transferDialogVisible = ref(false)
-  const transferLoading = ref(false)
-  const transferForm = ref({ instanceId: null, instanceName: '', targetUserId: null })
-  const searchingUsers = ref(false)
-  const userOptions = ref([])
   const tableRef = ref(null)
   const actionLock = createActionLock()
   const batchActionLock = createActionLock()
@@ -477,45 +471,6 @@ export function useInstanceManagement() {
 
   const handleWindowResize = () => { nextTick(() => { if (tableRef.value) tableRef.value.doLayout() }) }
 
-  const showTransferDialog = (instance) => {
-    if (!warnInstanceBlocked(instance, true)) return
-    transferForm.value = { instanceId: instance.id, instanceName: instance.name || instance.uuid, targetUserId: null }
-    userOptions.value = []
-    transferDialogVisible.value = true
-  }
-
-  const searchUsers = async (query) => {
-    if (!query) {
-      userOptions.value = []
-      return
-    }
-    searchingUsers.value = true
-    try {
-      const res = await getUserList({ nickname: query, page: 1, pageSize: 20 })
-      const list = res?.data?.list || res?.data || []
-      userOptions.value = list.map(u => ({ id: u.id, username: u.username, nickname: u.nickname }))
-    } catch {
-      userOptions.value = []
-    } finally {
-      searchingUsers.value = false
-    }
-  }
-
-  const confirmTransfer = async () => {
-    if (transferLoading.value || !transferForm.value?.instanceId || !transferForm.value?.targetUserId) return
-    transferLoading.value = true
-    try {
-      const response = await adminTransferInstance({ instanceId: transferForm.value.instanceId, targetUserId: transferForm.value.targetUserId })
-      if (response.code === 200) {
-        ElMessage.success(t('admin.instances.transferSuccess'))
-        transferDialogVisible.value = false
-        await loadInstances()
-      }
-    } catch (error) {
-      ElMessage.error(error.response?.data?.message || error.message || t('common.operationFailed'))
-    } finally { transferLoading.value = false }
-  }
-
   const createShareLink = async (instance) => {
     if (!instance || !instance.id) {
       ElMessage.error(t('admin.instances.instanceNotFound'))
@@ -562,15 +517,14 @@ export function useInstanceManagement() {
   return {
     instances, loading, detailDialogVisible, actionDialogVisible, egressDialogVisible, accessDialogVisible, consoleDialogVisible, accessLoading,
     selectedInstance, actionInstance, egressInstance, accessInstance, consoleInstance, actionLoading, batchActionLoading, shareLinkLoadingIds, passwordResetPendingIds, showPassword,
-    selectedInstances, transferDialogVisible, transferLoading, transferForm, tableRef,
+    selectedInstances, tableRef,
     filters, pagination,
     loadInstances, handleSearch, handleReset, handleSizeChange, handleCurrentChange,
     viewInstanceDetail, showActionDialog, showEgressDialog, showInstanceAccessDialog, refreshInstanceAccess, performAction,
     getStatusType, getStatusText, formatDate, formatMemory, formatDisk, formatTraffic,
     isExpired, isExpiringSoon, openSSHTerminal, openConsole,
     handleSelectionChange, batchDeleteInstances, batchStartInstances, batchStopInstances,
-    showTransferDialog, confirmTransfer, handleWindowResize,
-    searchUsers, searchingUsers, userOptions,
+    handleWindowResize,
     canOpenInstanceDetail, isInstanceBusy,
     createShareLink,
     t

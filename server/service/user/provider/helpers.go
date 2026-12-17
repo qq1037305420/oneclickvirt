@@ -12,7 +12,7 @@ import (
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
 	providerModel "oneclickvirt/model/provider"
-	systemModel "oneclickvirt/model/system"
+
 	traffic_monitor "oneclickvirt/service/admin/traffic_monitor"
 	agentLifecycle "oneclickvirt/service/agent"
 	domainService "oneclickvirt/service/domain"
@@ -209,14 +209,6 @@ func (s *Service) cleanupFailedInstanceDirect(instanceID uint) error {
 						zap.Error(err))
 				}
 			}
-		}
-
-		if err := tx.Unscoped().
-			Where("instance_id = ? AND status != ?", instance.ID, systemModel.RedemptionStatusUsed).
-			Delete(&systemModel.RedemptionCode{}).Error; err != nil {
-			global.APP_LOG.Warn("直接清理失败实例兑换码失败",
-				zap.Uint("instanceId", instance.ID),
-				zap.Error(err))
 		}
 
 		if err := domainSvc.DeleteInstanceDomainsInTx(tx, instance.ID); err != nil {

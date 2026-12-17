@@ -17,53 +17,11 @@ const createForms = () => ({
       password: '',
       confirmPassword: '',
       email: ''
-    },
-    user: {
-      username: '',
-      password: '',
-      confirmPassword: '',
-      email: '',
-      enabled: false
     }
   }
 })
 
-test('user-step fill leaves every previous-step value untouched', () => {
-  const forms = createForms()
-  Object.assign(forms.databaseForm, { host: '', password: 'DatabaseSecret' })
-  Object.assign(forms.initForm.admin, {
-    username: 'custom-admin',
-    password: 'AdminSecret1!',
-    confirmPassword: 'AdminSecret1!',
-    email: 'owner@example.com'
-  })
-  forms.initForm.user.enabled = true
-
-  const changed = fillInitDefaults({
-    activeStep: 'user',
-    ...forms,
-    generatePassword: () => 'UserGenerated1!'
-  })
-
-  assert.equal(changed, true)
-  assert.equal(forms.databaseForm.host, '')
-  assert.equal(forms.databaseForm.password, 'DatabaseSecret')
-  assert.deepEqual(forms.initForm.admin, {
-    username: 'custom-admin',
-    password: 'AdminSecret1!',
-    confirmPassword: 'AdminSecret1!',
-    email: 'owner@example.com'
-  })
-  assert.deepEqual(forms.initForm.user, {
-    username: 'testuser',
-    password: 'UserGenerated1!',
-    confirmPassword: 'UserGenerated1!',
-    email: 'user@spiritlhl.net',
-    enabled: true
-  })
-})
-
-test('admin-step fill only completes blank admin and future user fields', () => {
+test('admin-step fill only completes blank admin fields', () => {
   const forms = createForms()
   forms.databaseForm.host = ''
   Object.assign(forms.initForm.admin, {
@@ -72,13 +30,11 @@ test('admin-step fill only completes blank admin and future user fields', () => 
     confirmPassword: '',
     email: ''
   })
-  forms.initForm.user.username = 'chosen-user'
-  const generated = ['FutureUser1!']
 
   fillInitDefaults({
     activeStep: 'admin',
     ...forms,
-    generatePassword: () => generated.shift()
+    generatePassword: () => assert.fail('password generator should not run')
   })
 
   assert.equal(forms.databaseForm.host, '')
@@ -88,13 +44,7 @@ test('admin-step fill only completes blank admin and future user fields', () => 
     confirmPassword: 'ChosenAdmin1!',
     email: 'admin@spiritlhl.net'
   })
-  assert.deepEqual(forms.initForm.user, {
-    username: 'chosen-user',
-    password: 'FutureUser1!',
-    confirmPassword: 'FutureUser1!',
-    email: 'user@spiritlhl.net',
-    enabled: false
-  })
+
 })
 
 test('database-step fill completes known blanks through all later steps', () => {
@@ -107,7 +57,7 @@ test('database-step fill completes known blanks through all later steps', () => 
     username: '',
     password: 'KeepDatabasePassword'
   })
-  const generated = ['AdminGenerated1!', 'UserGenerated1!']
+  const generated = ['AdminGenerated1!']
 
   fillInitDefaults({
     activeStep: 'database',
@@ -125,7 +75,6 @@ test('database-step fill completes known blanks through all later steps', () => 
     password: 'KeepDatabasePassword'
   })
   assert.equal(forms.initForm.admin.password, 'AdminGenerated1!')
-  assert.equal(forms.initForm.user.password, 'UserGenerated1!')
 })
 
 test('PostgreSQL recommendation uses the PostgreSQL default role', () => {
@@ -157,7 +106,7 @@ test('PostgreSQL recommendation fills the PostgreSQL default port', () => {
 
 test('an existing confirmation fills only its blank password partner', () => {
   const forms = createForms()
-  Object.assign(forms.initForm.user, {
+  Object.assign(forms.initForm.admin, {
     username: 'existing-user',
     password: '',
     confirmPassword: 'ExistingConfirmation1!',
@@ -165,35 +114,33 @@ test('an existing confirmation fills only its blank password partner', () => {
   })
 
   fillInitDefaults({
-    activeStep: 'user',
+    activeStep: 'admin',
     ...forms,
     generatePassword: () => assert.fail('password generator should not run')
   })
 
-  assert.equal(forms.initForm.user.password, 'ExistingConfirmation1!')
-  assert.equal(forms.initForm.user.confirmPassword, 'ExistingConfirmation1!')
+  assert.equal(forms.initForm.admin.password, 'ExistingConfirmation1!')
+  assert.equal(forms.initForm.admin.confirmPassword, 'ExistingConfirmation1!')
 })
 
-test('filled values, including mismatched passwords and enabled state, are never overwritten', () => {
+test('filled values, including mismatched passwords, are never overwritten', () => {
   const forms = createForms()
-  Object.assign(forms.initForm.user, {
+  Object.assign(forms.initForm.admin, {
     username: 'existing-user',
     password: 'FirstPassword1!',
     confirmPassword: 'DifferentPassword1!',
-    email: 'user@example.com',
-    enabled: true
+    email: 'user@example.com'
   })
 
   const changed = fillInitDefaults({
-    activeStep: 'user',
+    activeStep: 'admin',
     ...forms,
     generatePassword: () => assert.fail('password generator should not run')
   })
 
   assert.equal(changed, false)
-  assert.equal(forms.initForm.user.password, 'FirstPassword1!')
-  assert.equal(forms.initForm.user.confirmPassword, 'DifferentPassword1!')
-  assert.equal(forms.initForm.user.enabled, true)
+  assert.equal(forms.initForm.admin.password, 'FirstPassword1!')
+  assert.equal(forms.initForm.admin.confirmPassword, 'DifferentPassword1!')
 })
 
 test('unknown steps fail explicitly without mutating any form', () => {

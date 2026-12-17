@@ -39,12 +39,6 @@ type InitSystemRequest struct {
 		Password string `json:"password" binding:"required"`
 		Email    string `json:"email" binding:"required"`
 	} `json:"admin" binding:"required"`
-	User struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Email    string `json:"email"`
-		Enabled  bool   `json:"enabled"`
-	} `json:"user"`
 	Database struct {
 		Type     string `json:"type" binding:"required"`
 		Host     string `json:"host"`
@@ -219,17 +213,6 @@ func InitSystem(c *gin.Context) {
 		common.ResponseWithError(c, common.NewError(common.CodeValidationError, err.Error()))
 		return
 	}
-	if req.User.Enabled {
-		if err := utils.ValidateUsername(req.User.Username); err != nil {
-			common.ResponseWithError(c, common.NewError(common.CodeValidationError, err.Error()))
-			return
-		}
-		if err := utils.ValidateOptionalEmail(req.User.Email); err != nil {
-			common.ResponseWithError(c, common.NewError(common.CodeValidationError, err.Error()))
-			return
-		}
-	}
-
 	// 先检查数据库配置并确保数据库连接
 	// 转换端口字符串为整数
 	port, err := strconv.Atoi(req.Database.Port)
@@ -309,7 +292,7 @@ func InitSystem(c *gin.Context) {
 	}
 	global.APP_INIT_PROGRESS.CompleteStep(2)
 
-	// Step 3: 创建管理员和用户
+	// Step 3: 创建管理员
 	global.APP_INIT_PROGRESS.StartStep(3)
 	authService := auth.AuthService{}
 	adminInfo := auth.UserInfo{
@@ -317,16 +300,7 @@ func InitSystem(c *gin.Context) {
 		Password: req.Admin.Password,
 		Email:    req.Admin.Email,
 	}
-	var userInfoPtr *auth.UserInfo
-	if req.User.Enabled && req.User.Username != "" && req.User.Password != "" && req.User.Email != "" {
-		userInfoPtr = &auth.UserInfo{
-			Username: req.User.Username,
-			Password: req.User.Password,
-			Email:    req.User.Email,
-			Enabled:  true,
-		}
-	}
-	if err := authService.InitSystemWithUsers(adminInfo, userInfoPtr); err != nil {
+	if err := authService.InitSystemWithUsers(adminInfo, nil); err != nil {
 		global.APP_INIT_PROGRESS.FailStep(3, err.Error())
 		common.ResponseWithError(c, common.ClassifyError(err))
 		return
@@ -394,13 +368,9 @@ func GetInitProgress(c *gin.Context) {
 // @Router /public/register-config [get]
 func GetRegisterConfig(c *gin.Context) {
 	captchaEnabled := global.GetAppConfig().Captcha.Enabled
-	registrationEnabled := global.GetAppConfig().Auth.EnablePublicRegistration
-	inviteCodeEnabled := global.GetAppConfig().InviteCode.Enabled
 	oauth2Enabled := global.GetAppConfig().Auth.EnableOAuth2
-	kycEnabled := global.GetAppConfig().Auth.EnableKYC
 	kycMethod := global.GetAppConfig().KYC.Method
 	domainEnabled := global.GetAppConfig().Auth.EnableDomain
-	checkinEnabled := global.GetAppConfig().Auth.EnableCheckin
 
 	if configManager := config.GetConfigManager(); configManager != nil {
 		if value, exists := configManager.GetConfig("captcha.enabled"); exists {
@@ -408,24 +378,9 @@ func GetRegisterConfig(c *gin.Context) {
 				captchaEnabled = enabled
 			}
 		}
-		if value, exists := configManager.GetConfig("auth.enable-public-registration"); exists {
-			if enabled, ok := value.(bool); ok {
-				registrationEnabled = enabled
-			}
-		}
-		if value, exists := configManager.GetConfig("invite-code.enabled"); exists {
-			if enabled, ok := value.(bool); ok {
-				inviteCodeEnabled = enabled
-			}
-		}
 		if value, exists := configManager.GetConfig("auth.enable-oauth2"); exists {
 			if enabled, ok := value.(bool); ok {
 				oauth2Enabled = enabled
-			}
-		}
-		if value, exists := configManager.GetConfig("auth.enable-kyc"); exists {
-			if enabled, ok := value.(bool); ok {
-				kycEnabled = enabled
 			}
 		}
 		if value, exists := configManager.GetConfig("kyc.method"); exists {
@@ -438,25 +393,20 @@ func GetRegisterConfig(c *gin.Context) {
 				domainEnabled = enabled
 			}
 		}
-		if value, exists := configManager.GetConfig("auth.enable-checkin"); exists {
-			if enabled, ok := value.(bool); ok {
-				checkinEnabled = enabled
-			}
-		}
 	}
 
 	config := map[string]interface{}{
 		"auth": map[string]interface{}{
-			"enablePublicRegistration": registrationEnabled,
+			"enablePublicRegistration": false,
 		},
 		"inviteCode": map[string]interface{}{
-			"enabled": inviteCodeEnabled,
+			"enabled": false,
 		},
 		"oauth2Enabled":  oauth2Enabled,
-		"kycEnabled":     kycEnabled,
+		"kycEnabled":     false,
 		"kycMethod":      kycMethod,
 		"domainEnabled":  domainEnabled,
-		"checkinEnabled": checkinEnabled,
+		"checkinEnabled": false,
 		"captchaEnabled": captchaEnabled,
 	}
 	common.ResponseSuccess(c, config)

@@ -13,7 +13,7 @@ import (
 func InitResourceRouter(Router *gin.RouterGroup) {
 	// 基于资源的细粒度权限路由（虚拟化资源）
 	ResourceGroup := Router.Group("/v1/resources")
-	ResourceGroup.Use(middleware.RequireAuth(authModel.AuthLevelUser))
+	ResourceGroup.Use(middleware.RequireAuth(authModel.AuthLevelNormalAdmin))
 	ResourceGroup.Use(middleware.TaskPoolAdmissionGate())
 	{
 		// 虚拟化资源管理，使用基于资源的权限验证

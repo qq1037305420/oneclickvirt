@@ -40,15 +40,6 @@ const routes = [
     }
   },
   {
-    path: '/register',
-    name: 'Register',
-    component: () => import('@/view/register/index.vue'),
-    meta: {
-      title: 'register.title',
-      requiresAuth: false
-    }
-  },
-  {
     path: '/forgot-password',
     name: 'ForgotPassword',
     component: () => import('@/view/forgot-password/index.vue'),
@@ -86,118 +77,6 @@ const routes = [
     }
   },
   {
-    path: '/user',
-    name: 'User',
-    component: Layout,
-    redirect: '/user/dashboard',
-    meta: {
-      requiresAuth: true,
-      roles: ['user', 'admin']
-    },
-    children: [
-      {
-        path: 'dashboard',
-        name: 'UserDashboard',
-        component: () => import('@/view/user/dashboard/index.vue'),
-        meta: {
-          title: 'sidebar.dashboard',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'instances',
-        name: 'UserInstances',
-        component: () => import('@/view/user/instances/index.vue'),
-        meta: {
-          title: 'sidebar.myInstances',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'instances/:id',
-        name: 'UserInstanceDetail',
-        component: () => import('@/view/user/instances/detail.vue'),
-        meta: {
-          title: 'common.instanceDetail',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'apply',
-        name: 'UserApply',
-        component: () => import('@/view/user/apply/index.vue'),
-        meta: {
-          title: 'sidebar.apply',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'tasks',
-        name: 'UserTasks',
-        component: () => import('@/view/user/tasks/index.vue'),
-        meta: {
-          title: 'sidebar.taskList',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'profile',
-        name: 'UserProfile',
-        component: () => import('@/view/user/profile/index.vue'),
-        meta: {
-          title: 'sidebar.personalCenter',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'domain',
-        name: 'UserDomain',
-        component: () => import('@/view/user/domain/index.vue'),
-        meta: {
-          title: 'sidebar.domainBinding',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'kyc',
-        name: 'UserKYC',
-        component: () => import('@/view/user/kyc/index.vue'),
-        meta: {
-          title: 'sidebar.kycVerification',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'checkin',
-        name: 'UserCheckin',
-        component: () => import('@/view/user/checkin/index.vue'),
-        meta: {
-          title: 'sidebar.checkinRenewal',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      },
-      {
-        path: 'api-tokens',
-        name: 'UserApiTokens',
-        component: () => import('@/view/user/api-tokens/index.vue'),
-        meta: {
-          title: 'sidebar.apiTokenManagement',
-          requiresAuth: true,
-          roles: ['user', 'admin']
-        }
-      }
-    ]
-  },
-  {
     path: '/admin',
     name: 'Admin',
     component: Layout,
@@ -213,36 +92,6 @@ const routes = [
         component: () => import('@/view/admin/dashboard/index.vue'),
         meta: {
           title: 'sidebar.dashboard',
-          requiresAuth: true,
-          roles: ['admin']
-        }
-      },
-      {
-        path: 'users',
-        name: 'AdminUsers',
-        component: () => import('@/view/admin/users/index.vue'),
-        meta: {
-          title: 'sidebar.userManagement',
-          requiresAuth: true,
-          roles: ['admin']
-        }
-      },
-      {
-        path: 'invite-codes',
-        name: 'AdminInviteCodes',
-        component: () => import('@/view/admin/invite-codes/index.vue'),
-        meta: {
-          title: 'sidebar.inviteCodeManagement',
-          requiresAuth: true,
-          roles: ['admin']
-        }
-      },
-      {
-        path: 'redemption-codes',
-        name: 'AdminRedemptionCodes',
-        component: () => import('@/view/admin/redemption-codes/index.vue'),
-        meta: {
-          title: 'sidebar.redemptionCodeManagement',
           requiresAuth: true,
           roles: ['admin']
         }
@@ -393,16 +242,6 @@ const routes = [
         component: () => import('@/view/admin/domain/index.vue'),
         meta: {
           title: 'sidebar.domainManagement',
-          requiresAuth: true,
-          roles: ['admin']
-        }
-      },
-      {
-        path: 'kyc',
-        name: 'AdminKYC',
-        component: () => import('@/view/admin/kyc/index.vue'),
-        meta: {
-          title: 'sidebar.kycManagement',
           requiresAuth: true,
           roles: ['admin']
         }

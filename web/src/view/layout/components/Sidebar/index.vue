@@ -104,94 +104,8 @@ const activeMenu = computed(() => {
 
 // 根据用户类型获取对应的路由
 const userRoutes = computed(() => {
-  // 使用 viewMode 来决定显示哪个视图的菜单
-  // 管理员(含normal_admin)可以切换视图，普通用户只能看到用户视图
-  const viewMode = userStore.currentViewMode || userStore.userType
-  // normal_admin 也使用 admin 路由集，但会过滤掉超管专属项
-  const effectiveMode = (viewMode === 'normal_admin' || viewMode === 'admin') ? 'admin' : viewMode
-  
-  // 强制依赖 locale，确保语言切换时重新计算
   locale.value
-  
-  // 用户特定路由
-  const userTypeRoutes = {
-    // 普通用户路由
-    user: [
-      {
-        path: '/user/dashboard',
-        name: 'UserDashboard',
-        meta: {
-          title: 'sidebar.dashboard',
-          icon: 'Odometer'
-        }
-      },
-      {
-        path: '/user/instances',
-        name: 'UserInstances',
-        meta: {
-          title: 'sidebar.myInstances',
-          icon: 'Box'
-        }
-      },
-      {
-        path: '/user/apply',
-        name: 'UserApply',
-        meta: {
-          title: 'sidebar.apply',
-          icon: 'Plus'
-        }
-      },
-      {
-        path: '/user/tasks',
-        name: 'UserTasks',
-        meta: {
-          title: 'sidebar.taskList',
-          icon: 'List'
-        }
-      },
-      {
-        path: '/user/profile',
-        name: 'UserProfile',
-        meta: {
-          title: 'sidebar.personalCenter',
-          icon: 'User'
-        }
-      },
-      {
-        path: '/user/domain',
-        name: 'UserDomain',
-        meta: {
-          title: 'sidebar.domainBinding',
-          icon: 'Link'
-        }
-      },
-      {
-        path: '/user/kyc',
-        name: 'UserKYC',
-        meta: {
-          title: 'sidebar.kycVerification',
-          icon: 'Postcard'
-        }
-      },
-      {
-        path: '/user/checkin',
-        name: 'UserCheckin',
-        meta: {
-          title: 'sidebar.checkinRenewal',
-          icon: 'Calendar'
-        }
-      },
-      {
-        path: '/user/api-tokens',
-        name: 'UserApiTokens',
-        meta: {
-          title: 'sidebar.apiTokenManagement',
-          icon: 'Key'
-        }
-      }
-    ],
-    // 管理员路由
-    admin: [
+  const routes = [
       {
         path: '/admin/_overview',
         name: 'AdminMenuOverview',
@@ -236,30 +150,6 @@ const userRoutes = computed(() => {
           icon: 'User'
         },
         children: [
-          {
-            path: '/admin/users',
-            name: 'AdminUsers',
-            meta: {
-              title: 'sidebar.userManagement',
-              icon: 'User'
-            }
-          },
-          {
-            path: '/admin/invite-codes',
-            name: 'AdminInviteCodes',
-            meta: {
-              title: 'sidebar.inviteCodeManagement',
-              icon: 'Ticket'
-            }
-          },
-          {
-            path: '/admin/redemption-codes',
-            name: 'AdminRedemptionCodes',
-            meta: {
-              title: 'sidebar.redemptionCodeManagement',
-              icon: 'Discount'
-            }
-          }
         ]
       },
       {
@@ -411,24 +301,17 @@ const userRoutes = computed(() => {
         ]
       }
     ]
-  }
-  
-  // 根据视图模式返回对应路由
-  const routes = userTypeRoutes[effectiveMode] || []
-  
   // 超级管理员专属路由名称集（normal_admin 不可见）
   const superAdminOnlyRoutes = new Set([
-    'AdminUsers', 'AdminConfig', 'AdminPerformance', 'AdminLogs', 'AdminOAuth2Providers',
-    'AdminInviteCodes', 'AdminAnnouncements', 'AdminSystemImages', 'AdminApiTokens', 'AdminKYC'
+    'AdminConfig', 'AdminPerformance', 'AdminLogs', 'AdminOAuth2Providers',
+    'AdminAnnouncements', 'AdminSystemImages', 'AdminApiTokens'
   ])
   
   // 判断是否为普通管理员
   const isNormalAdmin = userStore.userType === 'normal_admin'
   
   const shouldShowRoute = (route) => {
-    if (['UserKYC', 'AdminKYC'].includes(route.name) && !featureStore.kycEnabled) return false
-    if (['UserDomain', 'AdminDomain'].includes(route.name) && !featureStore.domainEnabled) return false
-    if (['UserCheckin'].includes(route.name) && !featureStore.checkinEnabled) return false
+    if (['AdminDomain'].includes(route.name) && !featureStore.domainEnabled) return false
     if (isNormalAdmin && superAdminOnlyRoutes.has(route.name)) return false
     return true
   }
@@ -460,9 +343,8 @@ const defaultOpeneds = computed(() => {
 })
 
 const menuRenderKey = computed(() => {
-  const viewMode = userStore.currentViewMode || userStore.userType || 'guest'
   const collapseState = isCollapse.value && !isMobile.value ? 'collapsed' : 'expanded'
-  return `${viewMode}-${locale.value}-${collapseState}-${defaultOpeneds.value.join('|')}`
+  return `${userStore.userType}-${locale.value}-${collapseState}-${defaultOpeneds.value.join('|')}`
 })
 
 // 生命周期钩子，检查DOM渲染
@@ -476,10 +358,7 @@ onMounted(() => {
 // 监听用户类型变化
 watch([
   () => userStore.userType,
-  () => userStore.currentViewMode,
-  () => featureStore.kycEnabled,
-  () => featureStore.domainEnabled,
-  () => featureStore.checkinEnabled
+  () => featureStore.domainEnabled
 ], () => {
   nextTick(() => {
     userRoutes.value

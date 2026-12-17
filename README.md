@@ -12,6 +12,12 @@ An extensible universal virtualization management platform that supports LXD, In
 
 The web console uses Vue 3, Vite, and Element Plus, with responsive layouts checked for desktop, tablet, Android-sized, and iOS-sized viewports.
 
+## Admin provisioning
+
+Sign in as an administrator, add a provider in **Nodes**, then use **Instances → Provision instance**. The **Tasks** page shows progress. Provider, image, and instance management remain available.
+
+This fork does not expose public signup, a tenant portal, user-management APIs, or invite/redemption codes. Fresh setup creates the requested admin account and no invite or redemption tables. Startup does not wipe old databases; use a new database for a clean development install.
+
 ## **Language**
 
 [English Docs](README.md) | [中文文档](README_ZH.md)

@@ -12,7 +12,7 @@ import (
 	adminModel "oneclickvirt/model/admin"
 	monitoringModel "oneclickvirt/model/monitoring"
 	providerModel "oneclickvirt/model/provider"
-	systemModel "oneclickvirt/model/system"
+
 	providerCore "oneclickvirt/provider"
 	"oneclickvirt/provider/portmapping"
 	traffic_monitor "oneclickvirt/service/admin/traffic_monitor"
@@ -344,21 +344,6 @@ func (s *TaskService) resetTask_ReinitializeMonitoring(ctx context.Context, task
 	}
 	// 重新同步所有Provider的封禁规则（确保重建后规则实际应用）
 	go firewall.ResyncAllProviders()
-
-	// 更新兑换码关联的实例ID到新实例（保持兑换码链接有效）
-	if resetCtx.OldInstanceID != 0 && resetCtx.OldInstanceID != resetCtx.NewInstanceID {
-		result := global.APP_DB.Model(&systemModel.RedemptionCode{}).
-			Where("instance_id = ?", resetCtx.OldInstanceID).
-			Update("instance_id", resetCtx.NewInstanceID)
-		if result.Error != nil {
-			global.APP_LOG.Warn("更新兑换码关联实例失败", zap.Error(result.Error))
-		} else if result.RowsAffected > 0 {
-			global.APP_LOG.Info("已更新兑换码关联实例",
-				zap.Uint("old_instance_id", resetCtx.OldInstanceID),
-				zap.Uint("new_instance_id", resetCtx.NewInstanceID),
-				zap.Int64("count", result.RowsAffected))
-		}
-	}
 
 	return nil
 }

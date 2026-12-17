@@ -81,12 +81,6 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		NormalAdminGroup.GET("/instances/:id/sftp/upload/status", admin.AdminInstanceSFTPUploadStatus)
 		NormalAdminGroup.POST("/instances/:id/sftp/upload/abort", admin.AdminInstanceSFTPUploadAbort)
 
-		// 兑换码管理
-		NormalAdminGroup.GET("/redemption-codes", admin.GetRedemptionCodeList)
-		NormalAdminGroup.POST("/redemption-codes/batch-create", admin.BatchCreateRedemptionCodes)
-		NormalAdminGroup.POST("/redemption-codes/export", admin.ExportRedemptionCodes)
-		NormalAdminGroup.POST("/redemption-codes/batch-delete", admin.BatchDeleteRedemptionCodes)
-
 		// Provider管理
 		NormalAdminGroup.GET("/providers", admin.GetProviderList)
 		NormalAdminGroup.GET("/providers/export-csv", admin.ExportProvidersCSV)
@@ -249,8 +243,6 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		NormalAdminGroup.PUT("/providers/:id/domain-config", admin.UpdateDomainConfig)
 
 		// 签到配置管理
-		NormalAdminGroup.GET("/providers/:id/checkin-config", admin.AdminGetCheckinConfig)
-		NormalAdminGroup.PUT("/providers/:id/checkin-config", admin.AdminUpdateCheckinConfig)
 
 		// 普通管理员/超级管理员节点分组管理
 		NormalAdminGroup.GET("/groups", admin.GetAdminGroups)
@@ -276,8 +268,6 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		SuperAdminGroup.POST("/block-rules", admin.CreateBlockRule)
 		SuperAdminGroup.PUT("/block-rules/:id", admin.UpdateBlockRule)
 		SuperAdminGroup.DELETE("/block-rules/:id", admin.DeleteBlockRule)
-		SuperAdminGroup.GET("/kyc", admin.AdminGetKYCList)
-		SuperAdminGroup.PUT("/kyc/:id/review", admin.AdminReviewKYC)
 		// 任务池维护开关（超管专用）
 		SuperAdminGroup.PUT("/tasks/pool-status", admin.UpdateTaskPoolStatus)
 		// 系统镜像管理（超管专用）
@@ -289,30 +279,9 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		SuperAdminGroup.POST("/system-images/batch-delete", system.BatchDeleteSystemImages)
 		SuperAdminGroup.PUT("/system-images/batch-status", system.BatchUpdateSystemImageStatus)
 
-		// 用户管理（超管专用）
-		SuperAdminGroup.GET("/users", admin.GetUserList)
-		SuperAdminGroup.POST("/users", admin.CreateUser)
-		SuperAdminGroup.PUT("/users/:id", admin.UpdateUser)
-		SuperAdminGroup.DELETE("/users/:id", admin.DeleteUser)
-		SuperAdminGroup.PUT("/users/:id/status", admin.UpdateUserStatus)
-		SuperAdminGroup.PUT("/users/:id/level", admin.UpdateUserLevel)
-		SuperAdminGroup.PUT("/users/:id/reset-password", admin.ResetUserPassword)
-		SuperAdminGroup.PUT("/users/:id/reset-password-notify", admin.ResetUserPasswordAndNotify)
-		SuperAdminGroup.PUT("/users/batch-level", admin.AdminBatchUpdateUserLevel)
-		SuperAdminGroup.PUT("/users/batch-status", admin.AdminBatchUpdateUserStatus)
-		SuperAdminGroup.POST("/users/batch-delete", admin.AdminBatchDeleteUsers)
-
 		// 实例类型权限配置
 		SuperAdminGroup.GET("/instance-type-permissions", admin.GetAdminInstanceTypePermissions)
 		SuperAdminGroup.PUT("/instance-type-permissions", admin.UpdateAdminInstanceTypePermissions)
-
-		// 邀请码管理（超管专用）
-		SuperAdminGroup.GET("/invite-codes", admin.GetInviteCodeList)
-		SuperAdminGroup.POST("/invite-codes", admin.CreateInviteCode)
-		SuperAdminGroup.POST("/invite-codes/generate", admin.GenerateInviteCode)
-		SuperAdminGroup.GET("/invite-codes/export", admin.ExportInviteCodes)
-		SuperAdminGroup.POST("/invite-codes/batch-delete", admin.BatchDeleteInviteCodes)
-		SuperAdminGroup.DELETE("/invite-codes/:id", admin.DeleteInviteCode)
 
 		// 公告管理（超管专用）
 		SuperAdminGroup.GET("/announcements", admin.GetAnnouncements)
@@ -363,13 +332,6 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		SuperAdminGroup.POST("/traffic/sync/user/:user_id", admin.SyncUserTraffic)
 		SuperAdminGroup.POST("/traffic/sync/provider/:provider_id", admin.SyncProviderTraffic)
 		SuperAdminGroup.POST("/traffic/sync/all", admin.SyncAllTraffic)
-
-		// 用户冻结
-		SuperAdminGroup.POST("/users/set-expiry", admin.SetUserExpiry)
-
-		// 管理员特殊操作
-		SuperAdminGroup.POST("/users/:id/login-as", admin.AdminLoginAsUser)
-		SuperAdminGroup.POST("/instances/transfer", admin.AdminTransferInstance)
 
 		// API Token管理（超管可查看/删除所有用户的Token）
 		SuperAdminGroup.GET("/api-tokens", auth.AdminGetApiTokenList)

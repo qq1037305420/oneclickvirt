@@ -339,7 +339,7 @@ func SetupRouter() *gin.Engine {
 				InitPublicGroup.GET("agent/releases/:filename", public.DownloadAgentRelease)  // 控制端Agent发布包下载
 			}
 
-			// 认证 API：登录、注册、验证码等——需要数据库但在初始化前就必须可用，不被 DatabaseHealthCheck 拦截
+			// 认证 API：管理员登录、验证码等——需要数据库但在初始化前就必须可用，不被 DatabaseHealthCheck 拦截
 			InitAuthRouter(NoDBGroup)
 
 			// OAuth2 认证回调路由——不依赖数据库健康检查
@@ -364,10 +364,10 @@ func SetupRouter() *gin.Engine {
 		ConfigGroup.Use(middleware.DatabaseHealthCheck())
 		InitConfigRouter(ConfigGroup)
 
-		// 用户路由（需要数据库健康检查）
+		// 管理员账号路由（需要数据库健康检查）
 		UserGroup := ApiGroup.Group("")
 		UserGroup.Use(middleware.DatabaseHealthCheck())
-		InitUserRouter(UserGroup)
+		InitOperatorAccountRouter(UserGroup)
 
 		// 管理员路由（需要数据库健康检查）
 		AdminGroup := ApiGroup.Group("")

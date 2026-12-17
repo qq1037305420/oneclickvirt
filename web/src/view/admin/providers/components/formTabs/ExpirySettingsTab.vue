@@ -128,22 +128,10 @@
       </el-form-item>
     </el-form>
 
-    <template v-if="isEditing && providerId">
-      <el-divider content-position="left">
-        <span style="color: #666; font-size: 14px;">{{ $t('admin.providers.checkinConfig') }}</span>
-      </el-divider>
-
-      <CheckinConfigTab
-        :provider-id="providerId"
-        embedded
-      />
-    </template>
   </div>
 </template>
 
 <script setup>
-import CheckinConfigTab from './CheckinConfigTab.vue'
-
 defineProps({
   modelValue: {
     type: Object,

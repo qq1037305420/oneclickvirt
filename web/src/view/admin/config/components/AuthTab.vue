@@ -14,14 +14,6 @@
           </div>
         </el-form-item>
       </el-col>
-      <el-col :span="12">
-        <el-form-item
-          :label="$t('admin.config.publicRegistration')"
-          :help="$t('admin.config.publicRegistrationHelp')"
-        >
-          <el-switch v-model="config.auth.enablePublicRegistration" />
-        </el-form-item>
-      </el-col>
     </el-row>
     <el-row :gutter="20">
       <el-col :span="12">
@@ -50,24 +42,8 @@
           </div>
         </el-form-item>
       </el-col>
-      <el-col :span="12">
-        <el-form-item :label="$t('admin.config.inviteCodeSystem')">
-          <el-switch v-model="config.inviteCode.enabled" />
-          <div class="form-item-hint">
-            {{ $t('admin.config.inviteCodeSystemHint') }}
-          </div>
-        </el-form-item>
-      </el-col>
     </el-row>
     <el-row :gutter="20">
-      <el-col :span="12">
-        <el-form-item :label="$t('admin.config.kycFeature')">
-          <el-switch v-model="config.auth.enableKYC" />
-          <div class="form-item-hint">
-            {{ $t('admin.config.kycFeatureHint') }}
-          </div>
-        </el-form-item>
-      </el-col>
       <el-col :span="12">
         <el-form-item :label="$t('admin.config.domainFeature')">
           <el-switch v-model="config.auth.enableDomain" />
@@ -78,14 +54,6 @@
       </el-col>
     </el-row>
     <el-row :gutter="20">
-      <el-col :span="12">
-        <el-form-item :label="$t('admin.config.checkinFeature')">
-          <el-switch v-model="config.auth.enableCheckin" />
-          <div class="form-item-hint">
-            {{ $t('admin.config.checkinFeatureHint') }}
-          </div>
-        </el-form-item>
-      </el-col>
       <el-col :span="12">
         <el-form-item :label="$t('admin.config.captchaFeature')">
           <el-switch v-model="config.captcha.enabled" />

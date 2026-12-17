@@ -122,22 +122,6 @@
           </el-button>
         </div>
 
-        <div class="form-footer">
-          <p>
-            {{ t('login.noAccount') }} <router-link to="/register">
-              {{ t('login.registerNow') }}
-            </router-link>
-          </p>
-        </div>
-
-        <div class="admin-login">
-          <router-link
-            to="/admin/login"
-            class="admin-link"
-          >
-            {{ t('login.adminLogin') }}
-          </router-link>
-        </div>
       </el-form>
 
       <!-- OAuth2登录 -->
@@ -237,7 +221,7 @@ const handleLogin = async () => {
     
     try {
       const result = await handleSubmit(async () => {
-        return await userStore.userLogin({
+        return await userStore.adminLogin({
           ...loginForm,
           ...(captchaEnabled.value ? { captchaId: captchaId.value } : { captcha: undefined, captchaId: undefined })
         })
@@ -247,17 +231,7 @@ const handleLogin = async () => {
       })
 
       if (result.success) {
-        // 根据用户类型和视图模式跳转
-        const userType = userStore.userType
-        const viewMode = userStore.viewMode || userType
-        
-        // 只有管理员可以访问管理员界面
-        if (userType === 'admin' && viewMode === 'admin') {
-          router.push('/admin/dashboard')
-        } else {
-          // 普通用户或管理员的用户视图
-          router.push('/user/dashboard')
-        }
+        router.push('/admin/dashboard')
       } else {
         if (captchaEnabled.value) {
           refreshCaptcha() // 登录失败刷新验证码

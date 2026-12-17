@@ -9,7 +9,7 @@ import (
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
 	providerModel "oneclickvirt/model/provider"
-	systemModel "oneclickvirt/model/system"
+
 	traffic_monitor "oneclickvirt/service/admin/traffic_monitor"
 	agentLifecycle "oneclickvirt/service/agent"
 	"oneclickvirt/service/database"
@@ -297,18 +297,6 @@ func (s *TaskService) executeDeleteInstanceTask(ctx context.Context, task *admin
 					zap.Error(err))
 				// 配额释放失败不阻止整个流程
 			}
-		}
-
-		// 4. 删除绑定的兑换码（未被使用的，即 pending_use 状态）
-		// 实例被删除后兑换码无效，需要一并清理避免残留
-		if err := tx.Unscoped().
-			Where("instance_id = ? AND status != ?", instanceID, systemModel.RedemptionStatusUsed).
-			Delete(&systemModel.RedemptionCode{}).Error; err != nil {
-			global.APP_LOG.Warn("清理实例绑定的兔换码失败",
-				zap.Uint("taskId", task.ID),
-				zap.Uint("instanceId", instanceID),
-				zap.Error(err))
-			// 兔换码清理失败不阻止整个流程
 		}
 
 		// 5. 删除实例域名绑定记录，避免实例删除后留下孤儿域名

@@ -128,7 +128,6 @@ export function useProviderForm(props, emit) {
     trafficMultiplier: 1.0,
     trafficResetDay: null,
     executionRule: 'auto',
-    redeemCodeOnly: false,
     ipv4PortMappingMethod: 'device_proxy',
     ipv6PortMappingMethod: 'device_proxy',
     sshConnectTimeout: 30,
