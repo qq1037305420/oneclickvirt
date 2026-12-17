@@ -405,6 +405,14 @@ func (s *Service) CreateProvisionDomain(instanceID, providerID uint, scope, name
 	return s.createDomain(0, providerID, scope, &CreateDomainRequest{InstanceID: instanceID, DomainName: name, Protocol: protocol, InternalPort: port})
 }
 
+// CreateBoundInstanceDomain accepts only the server-authorized guest target.
+func (s *Service) CreateBoundInstanceDomain(userID, instanceID, providerID uint, scope, name, protocol string, port int) (*domainModel.Domain, error) {
+	if provisionDomainInvalid(instanceID, providerID, scope) {
+		return nil, fmt.Errorf("无效的实例")
+	}
+	return s.createDomain(userID, providerID, scope, &CreateDomainRequest{InstanceID: instanceID, DomainName: name, Protocol: protocol, InternalPort: port})
+}
+
 func provisionDomainInvalid(instanceID, providerID uint, scope string) bool {
 	return instanceID == 0 || providerID == 0 || scope == ""
 }
@@ -508,7 +516,7 @@ func (s *Service) createDomain(userID, boundProviderID uint, scope string, req *
 		// 检查配额
 		var count int64
 		quota := tx.Model(&domainModel.Domain{}).Where("user_id = ? AND provider_id = ?", userID, provider.ID)
-		if boundProviderID != 0 {
+		if boundProviderID != 0 && userID == 0 {
 			quota = quota.Where("instance_id = ?", req.InstanceID)
 		}
 		if err := quota.Count(&count).Error; err != nil {
@@ -555,6 +563,14 @@ func (s *Service) DeleteProvisionDomain(instanceID, providerID, domainID uint) e
 		return fmt.Errorf("无效的开通实例")
 	}
 	return s.deleteDomain(0, domainID, instanceID, providerID)
+}
+
+// DeleteBoundInstanceDomain restricts removal to the exact guest and owner.
+func (s *Service) DeleteBoundInstanceDomain(userID, instanceID, providerID, domainID uint) error {
+	if instanceID == 0 || providerID == 0 {
+		return fmt.Errorf("无效的实例")
+	}
+	return s.deleteDomain(userID, domainID, instanceID, providerID)
 }
 
 func (s *Service) deleteDomain(userID, domainID, instanceID, providerID uint) error {

@@ -61,6 +61,10 @@ func (s *Service) GetTraffic(ctx context.Context, actor Actor, id string) (Traff
 	if err != nil {
 		return Traffic{}, err
 	}
+	return s.getInstanceTraffic(ctx, ref)
+}
+
+func (s *Service) getInstanceTraffic(ctx context.Context, ref Instance) (Traffic, error) {
 	db := s.db.WithContext(ctx)
 	p, err := trafficNode(db, ref.ProviderID)
 	if err != nil {
@@ -105,6 +109,10 @@ func (s *Service) SetTrafficLimit(ctx context.Context, actor Actor, id string, m
 	if err != nil {
 		return err
 	}
+	return s.setInstanceTrafficLimit(ctx, actor, ref, mb)
+}
+
+func (s *Service) setInstanceTrafficLimit(ctx context.Context, actor Actor, ref Instance, mb int64) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := verifyProvider(tx, actor, ref.ProviderID, true); err != nil {
 			return err
@@ -137,6 +145,10 @@ func (s *Service) KeepStopped(ctx context.Context, actor Actor, id string) (bool
 	if err != nil {
 		return false, err
 	}
+	return s.keepInstanceStopped(ctx, ref)
+}
+
+func (s *Service) keepInstanceStopped(ctx context.Context, ref Instance) (bool, error) {
 	db := s.db.WithContext(ctx)
 	q := db.Model(&providerModel.Instance{}).Where("id = ? AND provider_id = ? AND status = ?", ref.ID, ref.ProviderID, "stopped")
 	result := q.Updates(map[string]any{"traffic_stopped": false, "traffic_stopped_at": nil, "desired_state": providerModel.InstanceDesiredStateStopped})

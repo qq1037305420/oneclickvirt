@@ -48,6 +48,20 @@ order, with `Cache-Control: no-store`. It requires the owning administrator's
 login JWT or the matching node-bound billing token.
 Do not include it in logs or browser responses.
 
+## Manage an existing instance by ID
+
+For the bundled billing module, operations after provisioning use
+`/api/v1/provisions/instances/{instanceId}` with `providerId` and the exact
+stored `domain` as query parameters. These routes require an administrator
+login session with access to the node; Provision service tokens cannot use
+direct instance IDs. A Provision order is not required.
+
+The direct routes cover `/power` (including stop), instance deletion,
+`/resources`, `/traffic`, `/ports`, `/domains`, `/reinstall`,
+`/password-reset`, and `/access`. They enforce the existing instance,
+port, quota and authorization checks. The order-based routes below are
+unchanged for other integrations.
+
 ## Look up by domain
 
 `GET /api/v1/provisions/by-domain?providerId=12&domain=dev-841` matches the

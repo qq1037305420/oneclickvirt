@@ -194,7 +194,7 @@ function oneclickvirt_message($response, $fallback)
     return $auth[(int) ($response['code'] ?? 0)] ?? $fallback;
 }
 
-function oneclickvirt_target($params)
+function oneclickvirt_target($params, $checkDuplicateDomain = true)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
@@ -208,7 +208,7 @@ function oneclickvirt_target($params)
     if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', $domain)) {
         return ['code' => 400, 'msg' => '订单没有有效的 domain，无法查找实例。'];
     }
-    if (Db::name('host')->where('serverid', $server)->where('domain', $domain)
+    if ($checkDuplicateDomain && Db::name('host')->where('serverid', $server)->where('domain', $domain)
         ->where('id', '<>', $host)->field('id')->find()) {
         return ['code' => 409, 'errorCode' => 'DOMAIN_AMBIGUOUS', 'msg' => '同一魔方服务器有多个订单使用此 domain。'];
     }
@@ -323,7 +323,7 @@ function oneclickvirt_boundFailure($message)
 
 // dcimid is the OneClickVirt instance primary key saved after initial sync.
 // Use the server-side order row, never an ID supplied by the customer.
-function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false, $orderResult = null)
+function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
@@ -338,59 +338,38 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         // An early dcimid says the row exists, not that provisioning succeeded.
         return null;
     }
-    $id = (int) ($row['dcimid'] ?? 0);
-    $recover = $id === 0 && $recoverMissing && in_array($state, ['Active', 'Suspended'], true);
-    $legacyName = null;
-    if ($recover) {
-        $order = $orderResult ?? oneclickvirt_provision($params);
-        if ((int) ($order['code'] ?? 0) === 404 && ($row['domain'] ?? '') !== '') {
-            $match = oneclickvirt_legacyDomainMatch($params, $row, $provider);
-            if (!oneclickvirt_ok($match)) {
-                return $match;
-            }
-            $id = $match['data']['id'];
-            $legacyName = $match['data']['name'];
-        } elseif (!oneclickvirt_live($order)) {
-            return oneclickvirt_boundFailure((int) ($order['code'] ?? 0) === 404
-                ? '此订单没有开通记录，也没有可查询的 domain。仅显示魔方已保存的信息。'
-                : oneclickvirt_message($order, '未确认此订单的实例 ID，暂无法拉取信息。'));
-        } else {
-            $data = $order['data'];
-            $id = (int) $data['instanceId'];
-            if (($data['domain'] ?? '') !== ($row['domain'] ?? '')
-                || (int) ($data['instance']['id'] ?? 0) !== $id
-                || (int) ($data['instance']['providerId'] ?? 0) !== $provider) {
-                return oneclickvirt_boundFailure('开通记录与当前订单或商品节点不匹配。');
-            }
-        }
+    if (!in_array($state, ['Active', 'Suspended'], true)) {
+        return oneclickvirt_boundFailure('当前主机服务不可读取实例信息。');
     }
-    if ($id < 1) {
+    $id = (int) ($row['dcimid'] ?? 0);
+    $result = $id > 0 ? oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id) : null;
+    $legacyName = null;
+    if ($recoverMissing && ($result === null || (int) ($result['code'] ?? 0) === 404)) {
+        // Only recovery uses a name. A valid dcimid never requires Provision.
+        $target = oneclickvirt_target($params);
+        if (!oneclickvirt_ok($target)) {
+            return oneclickvirt_boundFailure($target['msg']);
+        }
+        if (($target['data']['domain'] ?? '') !== ($row['domain'] ?? '')) {
+            return oneclickvirt_boundFailure('主机服务的 domain 已变化，请重新同步。');
+        }
+        $match = oneclickvirt_legacyDomainMatch($params, $row, $provider);
+        if (!oneclickvirt_ok($match)) {
+            return $match;
+        }
+        $newID = $match['data']['id'];
+        if ($newID === $id) {
+            return oneclickvirt_boundFailure('节点列表中找到该实例，但按实例 ID 无法读取详情，请核对主控地址和账号权限。');
+        }
+        $id = $newID;
+        $legacyName = $match['data']['name'];
+        $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
+    }
+    if ($result === null) {
         return null;
     }
-    $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
-    if (!$recover && $legacyName === null && $recoverMissing && in_array($state, ['Active', 'Suspended'], true)
-        && (int) ($result['code'] ?? 0) === 404) {
-        // Repair a stale ID only after a unique exact match on the
-        // configured node and an independent successful detail lookup.
-        $order = $orderResult ?? oneclickvirt_provision($params);
-        if ((int) ($order['code'] ?? 0) === 404) {
-            $match = oneclickvirt_legacyDomainMatch($params, $row, $provider);
-            if (!oneclickvirt_ok($match)) {
-                return $match;
-            }
-            $newID = $match['data']['id'];
-            if ($newID === $id) {
-                return oneclickvirt_boundFailure('节点列表中找到该实例，但按实例 ID 无法读取详情，请核对主控地址和账号权限。');
-            }
-            $id = $newID;
-            $legacyName = $match['data']['name'];
-            $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
-        } elseif (!oneclickvirt_ok($order)) {
-            return oneclickvirt_boundFailure(oneclickvirt_message($order, '已保存的实例 ID 无法读取，开通记录也未确认。'));
-        }
-    }
     if (!oneclickvirt_ok($result)) {
-        if ($recover || $legacyName !== null) {
+        if ($recoverMissing || $legacyName !== null) {
             return oneclickvirt_boundFailure((int) ($result['code'] ?? 0) === 404
                 ? '找到了实例编号，但主控未返回实例详情。实例可能已删除，或当前魔方账号看不到此实例。'
                 : oneclickvirt_message($result, '未能按实例 ID 读取信息，请稍后重试。'));
@@ -402,7 +381,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         || ($legacyName !== null && ($instance['name'] ?? '') !== $legacyName)) {
         return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
     }
-    $bindingSynced = $recover || $legacyName !== null;
+    $bindingSynced = $legacyName !== null;
     if ($bindingSynced) {
         $previousID = $row['dcimid'] ?? null;
         $domain = (string) ($row['domain'] ?? '');
@@ -434,23 +413,12 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
 
 function oneclickvirt_boundTraffic($params, $instance)
 {
-    $name = $instance['name'] ?? '';
-    if ($name === '') {
-        return [];
+    $target = oneclickvirt_instanceTarget($params, true);
+    if (!oneclickvirt_ok($target) || (int) ($instance['id'] ?? 0) !== $target['data']['instanceId']) {
+        return ['limitMB' => $instance['maxTraffic'] ?? null];
     }
-    $res = oneclickvirt_request($params, 'GET', '/api/v1/admin/traffic/instances', [
-        'query' => ['name' => $name, 'page' => 1, 'pageSize' => 100],
-    ]);
-    if (oneclickvirt_ok($res)) {
-        foreach ($res['data']['list'] ?? [] as $row) {
-            // Name narrows the existing list API; only the bound instance ID authorizes selection.
-            if ((int) ($row['id'] ?? 0) === (int) $instance['id']) {
-                $row['remainingMB'] = isset($row['usedMB'], $row['limitMB']) ? max(0, $row['limitMB'] - $row['usedMB']) : null;
-                return $row;
-            }
-        }
-    }
-    return ['limitMB' => $instance['maxTraffic'] ?? null];
+    $res = oneclickvirt_directRequest($params, $target['data'], 'GET', '/traffic');
+    return oneclickvirt_ok($res) ? ($res['data'] ?? []) : ['limitMB' => $instance['maxTraffic'] ?? null];
 }
 
 function oneclickvirt_quota($params)
@@ -597,18 +565,15 @@ function oneclickvirt_syncResult($params, $res)
 
 function oneclickvirt_Sync($params)
 {
-    $result = oneclickvirt_provision($params);
-    if ((int) ($result['code'] ?? 0) === 404) {
-        $bound = oneclickvirt_boundInstance($params, false, true, $result);
-        if ($bound !== null) {
-            if (!oneclickvirt_ok($bound)) {
-                return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法查询旧实例。'));
-            }
-            return oneclickvirt_reply(true, !empty($bound['bindingSynced']) ? '已同步实例 ID。' : '已读取实例信息。')
-                + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
+    $bound = oneclickvirt_boundInstance($params, false, true);
+    if ($bound !== null) {
+        if (!oneclickvirt_ok($bound)) {
+            return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法读取实例。'));
         }
+        return oneclickvirt_reply(true, !empty($bound['bindingSynced']) ? '已同步实例 ID。' : '实例信息已同步。')
+            + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
     }
-    return oneclickvirt_syncResult($params, $result);
+    return oneclickvirt_syncResult($params, oneclickvirt_provision($params));
 }
 
 function oneclickvirt_noteTerminalFailure($row, $res)
@@ -674,7 +639,9 @@ function oneclickvirt_noteActivationIssue($row, $result)
 
 function oneclickvirt_FiveMinuteCron()
 {
-    // Cursor paging prevents the first pending orders from starving the rest.
+    // This cron is only for initial delivery. Magic Finance can mark a newly
+    // accepted service Active before its connection details have been saved.
+    // Daily operations on an existing binding never enter the opening lookup.
     $cursor = 0;
     do {
         $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')->join('products b', 'a.productid = b.id')
@@ -714,19 +681,10 @@ function oneclickvirt_TestLink($params)
 
 function oneclickvirt_power($params, $action)
 {
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '实例尚未就绪，或当前无法确认实例。');
-    }
-    $data = $res['data'];
-    if ($action === 'stop') {
-        $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $data['provisionId'] . '/stop');
-        return oneclickvirt_reply(oneclickvirt_ok($res), oneclickvirt_ok($res) ? '已提交关机请求。' : oneclickvirt_message($res, '关机未确认。'));
-    }
-    $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions/' . $data['provisionId'] . '/power', [
-        'json' => ['action' => $action],
-    ]);
-    return oneclickvirt_reply(oneclickvirt_ok($res), oneclickvirt_ok($res) ? ($action === 'restart' ? '已提交重启请求。' : '开机请求已受理。') : oneclickvirt_message($res, '电源操作未确认。'));
+    $res = oneclickvirt_instanceRequest($params, 'POST', '/power', ['json' => ['action' => $action]], true);
+    $labels = ['start' => '开机请求已受理。', 'stop' => '关机请求已受理。', 'restart' => '重启请求已受理。'];
+    return oneclickvirt_reply(oneclickvirt_ok($res), oneclickvirt_ok($res)
+        ? $labels[$action] : oneclickvirt_message($res, '电源操作未确认。'));
 }
 
 function oneclickvirt_On($params) { return oneclickvirt_power($params, 'start'); }
@@ -750,24 +708,22 @@ function oneclickvirt_CrackPassword($params, $new_pass = null)
     if (!is_string($new_pass) || !preg_match('/^[A-Za-z0-9!@#%^*_.+=?~\x2d]{8,64}$/D', $new_pass)) {
         return oneclickvirt_reply(false, '密码须为 8–64 位，可用英数字及 !@#%^*_.+=?~-。');
     }
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '实例尚未就绪，或当前无法确认实例。');
+    $target = oneclickvirt_instanceTarget($params);
+    if (!oneclickvirt_ok($target)) {
+        return oneclickvirt_reply(false, oneclickvirt_message($target, '请先同步主机服务的实例信息。'));
     }
-    $order = (int) ($params['hostid'] ?? 0);
-    $server = oneclickvirt_serverId($params);
-    $instance = (int) $res['data']['instanceId'];
-    $row = static function () use ($order, $server, $instance) {
-        return Db::name('host')->where('id', $order)->where('serverid', $server)->where('dcimid', $instance);
+    $target = $target['data'];
+    $row = static function () use ($target) {
+        return Db::name('host')->where('id', $target['hostId'])->where('serverid', $target['serverId'])
+            ->where('domain', $target['domain'])->where('domainstatus', 'Active')->where('dcimid', $target['instanceId']);
     };
     try {
         $host = $row()->field('id,password')->find();
         if (!$host) {
             return oneclickvirt_reply(false, '请先同步魔方订单的实例信息。');
         }
-        $base = '/api/v1/provisions/' . $res['data']['provisionId'];
-        $path = $base . '/password-reset';
-        $result = oneclickvirt_request($params, 'POST', $path, ['json' => ['password' => $new_pass]]);
+        $path = '/password-reset';
+        $result = oneclickvirt_directRequest($params, $target, 'POST', $path, ['json' => ['password' => $new_pass]]);
         if (!oneclickvirt_ok($result)) {
             $messages = [
                 'PASSWORD_RESET_BUSY' => '实例须处于运行状态，且没有其他操作正在执行。',
@@ -783,7 +739,7 @@ function oneclickvirt_CrackPassword($params, $new_pass = null)
         // briefly; an unconfirmed operation must not overwrite host.password.
         $deadline = microtime(true) + 18;
         while ($job > 0 && in_array($state, ['queued', 'running'], true) && microtime(true) < $deadline) {
-            $result = oneclickvirt_request($params, 'GET', $path . '/' . $job, ['timeout' => 3, 'connect_timeout' => 2]);
+            $result = oneclickvirt_directRequest($params, $target, 'GET', $path . '/' . $job, ['timeout' => 3, 'connect_timeout' => 2]);
             $state = oneclickvirt_ok($result) ? ($result['data']['status'] ?? 'unknown') : 'unknown';
             if (in_array($state, ['queued', 'running'], true)) {
                 usleep(750000);
@@ -799,7 +755,7 @@ function oneclickvirt_CrackPassword($params, $new_pass = null)
         // A newer operation could have finished while PHP was polling. Only
         // copy the currently effective credential, and avoid racing a
         // concurrent Mofang update to this same order.
-        $detail = oneclickvirt_request($params, 'GET', $base . '/access', ['timeout' => 4, 'connect_timeout' => 2]);
+        $detail = oneclickvirt_directRequest($params, $target, 'GET', '/access', ['timeout' => 4, 'connect_timeout' => 2]);
         $current = $detail['data']['password'] ?? null;
         if (!oneclickvirt_ok($detail) || !is_string($current) || !hash_equals($new_pass, $current)) {
             return oneclickvirt_reply(false, '当前密码无法确认，请同步实例信息。');
@@ -828,16 +784,9 @@ function oneclickvirt_CrackPassword($params, $new_pass = null)
 
 function oneclickvirt_TerminateAccount($params)
 {
-    $res = oneclickvirt_provision($params);
-    if (oneclickvirt_ok($res) && ($res['data']['status'] ?? '') === 'succeeded' &&
-        !empty($res['data']['instanceId']) && empty($res['data']['instance'])) {
-        return oneclickvirt_reply(true, '实例已不存在。');
-    }
-    if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '未确认目标实例；若开通仍在排队，请先在后台取消任务。');
-    }
-    $done = oneclickvirt_request($params, 'DELETE', '/api/v1/provisions/' . $res['data']['provisionId']);
-    return oneclickvirt_reply(oneclickvirt_ok($done), oneclickvirt_ok($done) ? '删除请求已处理。' : oneclickvirt_message($done, '删除未确认。'));
+    $done = oneclickvirt_instanceRequest($params, 'DELETE', '', [], true);
+    return oneclickvirt_reply(oneclickvirt_ok($done), oneclickvirt_ok($done) ? '删除请求已处理。'
+        : oneclickvirt_message($done, '未确认目标实例；若仍在开通，请先在后台处理开通任务。'));
 }
 
 function oneclickvirt_Status($params)
@@ -866,16 +815,17 @@ function oneclickvirt_Status($params)
 
 function oneclickvirt_ChangePackage($params)
 {
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        return oneclickvirt_reply(false, '实例尚未就绪。');
+    $target = oneclickvirt_instanceTarget($params, true);
+    if (!oneclickvirt_ok($target)) {
+        return oneclickvirt_reply(false, oneclickvirt_message($target, '实例尚未就绪。'));
     }
+    $target = $target['data'];
     try {
         $quota = oneclickvirt_quota($params);
     } catch (InvalidArgumentException $e) {
         return oneclickvirt_reply(false, $e->getMessage());
     }
-    $traffic = oneclickvirt_request($params, 'PUT', '/api/v1/provisions/' . $res['data']['provisionId'] . '/traffic', [
+    $traffic = oneclickvirt_directRequest($params, $target, 'PUT', '/traffic', [
         'json' => ['trafficLimitMB' => $quota],
     ]);
     if (!oneclickvirt_ok($traffic)) {
@@ -891,7 +841,7 @@ function oneclickvirt_ChangePackage($params)
     if (!$sizes) {
         return oneclickvirt_reply(true, '流量套餐已更新。');
     }
-    $update = oneclickvirt_request($params, 'PUT', '/api/v1/provisions/' . $res['data']['provisionId'] . '/resources', ['json' => $sizes]);
+    $update = oneclickvirt_directRequest($params, $target, 'PUT', '/resources', ['json' => $sizes]);
     return oneclickvirt_reply(oneclickvirt_ok($update), oneclickvirt_ok($update)
         ? '流量和规格记录已更新；计算资源以平台实际应用结果为准。'
         : '流量已更新，但计算规格更新失败，请重试或在后台核对。');
@@ -899,19 +849,11 @@ function oneclickvirt_ChangePackage($params)
 
 function oneclickvirt_Vnc($params)
 {
-    $bound = oneclickvirt_boundInstance($params);
-    if ($bound !== null && oneclickvirt_ok($bound)) {
-        $id = (int) $bound['data']['id'];
-    } else {
-        if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
-            return oneclickvirt_reply(false, $bound['msg']);
-        }
-        $res = oneclickvirt_provision($params);
-        if (!oneclickvirt_live($res)) {
-            return oneclickvirt_reply(false, '实例尚未就绪。');
-        }
-        $id = (int) $res['data']['instanceId'];
+    $bound = oneclickvirt_boundInstance($params, false, true);
+    if ($bound === null || !oneclickvirt_ok($bound)) {
+        return oneclickvirt_reply(false, oneclickvirt_message($bound ?? [], '未找到实例，请先同步信息。'));
     }
+    $id = (int) $bound['data']['id'];
     // This is a navigation hint only. The API identity never becomes a
     // browser session, and the panel still checks the operator's own account.
     return ['status' => 'success', 'msg' => '请使用自己的 OneClickVirt 管理员账号打开控制台',
@@ -925,7 +867,7 @@ function oneclickvirt_Reinstall($params)
     if (!is_string($image) || !preg_match('~^[a-zA-Z0-9][a-zA-Z0-9._:/@+\x2d]{0,254}$~D', $image)) {
         return oneclickvirt_reply(false, '操作系统参数错误。');
     }
-    $result = oneclickvirt_orderRequest($params, 'POST', '/reinstall', ['json' => ['image' => $image]]);
+    $result = oneclickvirt_instanceRequest($params, 'POST', '/reinstall', ['json' => ['image' => $image]]);
     if (!oneclickvirt_ok($result)) {
         return oneclickvirt_reply(false, oneclickvirt_message($result, '重装未确认。'));
     }
@@ -940,13 +882,49 @@ function oneclickvirt_AllowFunction()
         'proxylist', 'proxyverification', 'proxyadd', 'proxydel', 'getinfo', 'modifypass'], 'admin' => []];
 }
 
-function oneclickvirt_orderRequest($params, $method, $suffix, $options = [])
+// Reads the persisted binding on the server, never an ID from a browser field.
+function oneclickvirt_instanceTarget($params, $allowSuspended = false)
 {
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        return ['code' => 409, 'msg' => '此订单的实例未就绪。'];
+    $target = oneclickvirt_target($params, false);
+    if (!oneclickvirt_ok($target)) {
+        return $target;
     }
-    return oneclickvirt_request($params, $method, '/api/v1/provisions/' . $res['data']['provisionId'] . $suffix, $options);
+    $row = $target['data']['row'];
+    $state = $row['domainstatus'] ?? '';
+    if ($state !== 'Active' && !($allowSuspended && $state === 'Suspended')) {
+        return ['code' => 409, 'msg' => '当前主机服务状态不允许此实例操作。'];
+    }
+    $id = (int) ($row['dcimid'] ?? 0);
+    if ($id < 1) {
+        return ['code' => 409, 'msg' => '主机服务还没有实例 ID，请先点「同步信息」。'];
+    }
+    $target['data']['instanceId'] = $id;
+    return $target;
+}
+
+function oneclickvirt_directRequest($params, $target, $method, $suffix, $options = [])
+{
+    $options['query'] = array_replace($options['query'] ?? [], [
+        'providerId' => $target['providerId'], 'domain' => $target['domain'],
+    ]);
+    $path = '/api/v1/provisions/instances/' . $target['instanceId'] . $suffix;
+    $result = oneclickvirt_request($params, $method, $path, $options);
+    if ((int) ($result['code'] ?? 0) === 404 && ($result['msg'] ?? '') === 'API endpoint not found') {
+        return ['code' => 503, 'msg' => '当前主控不支持按实例 ID 操作，请先更新 OneClickVirt 主控。'];
+    }
+    if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
+        return ['code' => 404, 'msg' => '找不到已绑定实例或操作目标，请同步实例信息后再试。'];
+    }
+    return $result;
+}
+
+function oneclickvirt_instanceRequest($params, $method, $suffix, $options = [], $allowSuspended = false)
+{
+    $target = oneclickvirt_instanceTarget($params, $allowSuspended || $method === 'GET');
+    if (!oneclickvirt_ok($target)) {
+        return $target;
+    }
+    return oneclickvirt_directRequest($params, $target['data'], $method, $suffix, $options);
 }
 
 function oneclickvirt_clientResult($res, $default, $failure)
@@ -959,7 +937,7 @@ function oneclickvirt_clientResult($res, $default, $failure)
 
 function oneclickvirt_natlist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'GET', '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
 }
 
 function oneclickvirt_natadd($params, $ipv6 = false)
@@ -975,7 +953,7 @@ function oneclickvirt_natadd($params, $ipv6 = false)
     }
     $description = trim((string) input('post.description', ''));
     $description = function_exists('mb_substr') ? mb_substr($description, 0, 100, 'UTF-8') : $description;
-    $res = oneclickvirt_orderRequest($params, 'POST', '/ports', ['json' => [
+    $res = oneclickvirt_instanceRequest($params, 'POST', '/ports', ['json' => [
         'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => (bool) $ipv6,
         'manualPortLimit' => max(0, (int) ($params['configoptions']['nat_limit'] ?? 5)), 'udpEnabled' => $udp,
     ]]);
@@ -986,7 +964,7 @@ function oneclickvirt_natdel($params)
 {
     $id = (int) input('post.portId', input('post.id', 0));
     if ($id < 1) { return oneclickvirt_reply(false, '规则 ID 无效。'); }
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。', '端口删除未确认。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。', '端口删除未确认。');
 }
 function oneclickvirt_ipv6list($params) { return oneclickvirt_natlist($params); }
 function oneclickvirt_ipv6add($params) { return oneclickvirt_natadd($params, true); }
@@ -994,16 +972,16 @@ function oneclickvirt_ipv6del($params) { return oneclickvirt_natdel($params); }
 
 function oneclickvirt_proxylist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains'), '域名绑定已读取。', '暂时无法读取域名绑定。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'GET', '/domains'), '域名绑定已读取。', '暂时无法读取域名绑定。');
 }
 function oneclickvirt_proxyverification($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains/verification',
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'GET', '/domains/verification',
         ['query' => ['domainName' => (string) input('post.domainName', '')]]), '请添加对应的 DNS TXT 记录。', '暂时无法获取 DNS 验证记录。');
 }
 function oneclickvirt_proxyadd($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'POST', '/domains', ['json' => [
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'POST', '/domains', ['json' => [
         'domainName' => (string) input('post.domainName', ''), 'internalPort' => (int) input('post.internalPort', 0),
         'protocol' => (string) input('post.protocol', 'http'),
     ]]), '反向代理已创建。', '域名绑定未确认，请检查域名、DNS 验证和节点设置。');
@@ -1012,7 +990,7 @@ function oneclickvirt_proxydel($params)
 {
     $id = (int) input('post.domainId', input('post.id', 0));
     if ($id < 1) { return oneclickvirt_reply(false, '域名规则 ID 无效。'); }
-    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/domains/' . $id), '反向代理已删除。', '域名解绑未确认，请检查当前绑定状态。');
+    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'DELETE', '/domains/' . $id), '反向代理已删除。', '域名解绑未确认，请检查当前绑定状态。');
 }
 
 function oneclickvirt_modifypass($params)
@@ -1037,23 +1015,7 @@ function oneclickvirt_getinfo($params)
     if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
         return oneclickvirt_reply(false, $bound['msg']);
     }
-    // Pending orders and orders being reinstalled may not have a current bound
-    // instance yet. Only that path needs the provisioning record.
-    $res = oneclickvirt_provision($params);
-    if (!oneclickvirt_live($res)) {
-        if ((int) ($res['code'] ?? 0) === 404) {
-            return oneclickvirt_reply(false, '此订单尚未关联当前账号的开通记录。仅显示魔方已保存的信息。');
-        }
-        return oneclickvirt_reply(false, oneclickvirt_message($res, '实例未就绪。'));
-    }
-    $base = '/api/v1/provisions/' . $res['data']['provisionId'];
-    $traffic = oneclickvirt_request($params, 'GET', $base . '/traffic')['data'] ?? [];
-    $password = '';
-    if (($params['domainstatus'] ?? '') === 'Active') {
-        $access = oneclickvirt_request($params, 'GET', $base . '/access');
-        if (oneclickvirt_ok($access)) { $password = (string) ($access['data']['password'] ?? ''); }
-    }
-    return oneclickvirt_instanceInfo($res['data']['instance'], $traffic, $password);
+    return oneclickvirt_reply(false, '实例尚未就绪，请先同步主机服务的实例 ID。');
 }
 
 function oneclickvirt_instanceInfo($vm, $traffic, $password)

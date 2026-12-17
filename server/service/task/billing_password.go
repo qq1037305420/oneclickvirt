@@ -36,11 +36,15 @@ func ValidBillingPassword(password string) bool { return billingPasswordPattern.
 
 type BillingPasswordTask struct {
 	adminModel.ResetPasswordTaskRequest
-	ProvisionID string `json:"billingProvisionId"`
-	Sealed      string `json:"sealedCredential,omitempty"`
+	ProvisionID      string `json:"billingProvisionId,omitempty"`
+	DirectOperatorID uint   `json:"directOperatorId,omitempty"`
+	Sealed           string `json:"sealedCredential,omitempty"`
 }
 
 func (r BillingPasswordTask) binding() []byte {
+	if r.DirectOperatorID != 0 {
+		return fmt.Appendf(nil, "direct/%d/%d/%d", r.DirectOperatorID, r.ProviderId, r.InstanceId)
+	}
 	return fmt.Appendf(nil, "%s/%d/%d", r.ProvisionID, r.ProviderId, r.InstanceId)
 }
 
@@ -125,7 +129,7 @@ func (s *TaskService) QueueBillingPassword(ctx context.Context, db *gorm.DB, p B
 		if err == nil {
 			var in BillingPasswordTask
 			if active.TaskType == "reset-password" && json.Unmarshal([]byte(active.TaskData), &in) == nil &&
-				in.ProvisionID == p.ProvisionID && in.ProviderId == p.ProviderId && in.InstanceId == p.InstanceId {
+				in.ProvisionID == p.ProvisionID && in.DirectOperatorID == p.DirectOperatorID && in.ProviderId == p.ProviderId && in.InstanceId == p.InstanceId {
 				current, err := in.open()
 				if err == nil && passwordEqual(current, password) {
 					job = active

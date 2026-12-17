@@ -155,18 +155,33 @@ namespace {
     check(oneclickvirt_CreateAccount($params)['status'] === 'error' && count(Client::$requests) === $before,
         'duplicate matching Magic Finance orders must not reach the controller');
     unset(\think\Db::$hostRows[842]);
-    Client::$responses = [$live];
+    \think\Db::$hostRows[841] = ['serverid'=>3, 'domain'=>'test-841', 'domainstatus'=>'Active', 'dcimid'=>42];
+    $activeGuest = ['code'=>200, 'data'=>['id'=>42,'providerId'=>2,'name'=>'test-841','status'=>'running']];
+    Client::$responses = [$activeGuest];
     $before = count(Client::$requests);
     $console = oneclickvirt_Vnc($params);
     check($console['url'] === 'http://panel.example.test:80/#/admin/instances?consoleInstanceId=42'
-        && $console['pass'] === '' && count(Client::$requests) === $before + 1,
-        'console link must use local admin login and never request or return a ticket');
-    Client::$responses = [$live, ['code' => 409, 'errorCode' => 'TRAFFIC_LOCKED']];
+        && $console['pass'] === '' && count(Client::$requests) === $before + 1
+        && end(Client::$requests)[1] === '/api/v1/admin/instances/42',
+        'console must use stored instance ID and never request or return a ticket');
+    Client::$responses = [['code'=>409,'errorCode'=>'TRAFFIC_LOCKED']];
     check(oneclickvirt_On($params)['status'] === 'error', 'start bypasses quota');
-    Client::$responses = [$live, ['code' => 200]];
+    Client::$responses = [['code'=>200]];
     check(oneclickvirt_SuspendAccount($params)['status'] === 'success', 'billing stop failed');
     $last = end(Client::$requests);
-    check($last[1] === '/api/v1/provisions/billing-item/stop', 'billing stop must suppress automatic restart');
+    check($last[1] === '/api/v1/provisions/instances/42/power' && $last[2]['json'] === ['action'=>'stop']
+        && $last[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
+        'billing stop must use the stored ID and suppress automatic restart');
+    Client::$responses = [['code'=>200],['code'=>200]];
+    $before = count(Client::$requests);
+    check(oneclickvirt_ChangePackage(array_replace_recursive($params, ['dcimid'=>999,'configoptions'=>['cpus'=>2]]))['status'] === 'success' &&
+        array_column(array_slice(Client::$requests, $before),1) === [
+            '/api/v1/provisions/instances/42/traffic', '/api/v1/provisions/instances/42/resources'],
+        'package and quota changes must use the stored ID');
+    Client::$responses = [['code'=>200]];
+    check(oneclickvirt_TerminateAccount($params + ['dcimid'=>999])['status'] === 'success'
+        && end(Client::$requests)[1] === '/api/v1/provisions/instances/42',
+        'termination must use the stored ID, never a caller ID');
     Client::$responses = [['code' => 200, 'data' => ['authenticated' => true]]];
     check(oneclickvirt_TestLink($params)['data']['server_status'] === 1, 'HTTP session ping failed');
 
@@ -216,7 +231,7 @@ namespace {
     check(\think\Db::$updates === 2 && strpos(\think\Db::$hostRows[841]['notes'], '开通已取消') !== false &&
         count(Client::$requests) === $before, 'cancellation should become a note, not a replacement request');
     $new = 'UnitTest!9';
-    $host = ['hostid' => 841, 'serverid' => 3, 'domain'=>'test-841', 'dcimid' => 42, 'password' => cmf_encrypt('OldTest!7')];
+    $host = ['hostid' => 841, 'serverid' => 3, 'domain'=>'test-841', 'dcimid' => 42, 'domainstatus'=>'Active', 'password' => cmf_encrypt('OldTest!7')];
     \think\Db::$hostRows[841] = $host;
     $before = count(Client::$requests);
     check(oneclickvirt_CrackPassword($params, "line\nbreak")['status'] === 'error' &&
@@ -225,32 +240,33 @@ namespace {
     $doneReset = ['code' => 200, 'data' => ['status' => 'succeeded', 'taskId' => 80]];
     $access = ['code' => 200, 'data' => ['password' => $new]];
     foreach (['failed', 'cancelled', 'unknown'] as $state) {
-        Client::$responses = [$live, $queuedReset, ['code' => 200, 'data' => ['status' => $state, 'taskId' => 80]]];
+        Client::$responses = [$queuedReset, ['code' => 200, 'data' => ['status' => $state, 'taskId' => 80]]];
         check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
             \think\Db::$hostRows[841]['password'] === $host['password'], 'must not save on ' . $state);
     }
-    Client::$responses = [$live, $queuedReset, $doneReset, ['code' => 200, 'data' => ['password' => 'NewerTest!9']]];
+    Client::$responses = [$queuedReset, $doneReset, ['code' => 200, 'data' => ['password' => 'NewerTest!9']]];
     check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
         \think\Db::$hostRows[841]['password'] === $host['password'], 'must not overwrite a newer reset');
-    Client::$responses = [$live, $queuedReset, $doneReset, $access];
+    Client::$responses = [$queuedReset, $doneReset, $access];
     $before = count(Client::$requests);
     $reply = oneclickvirt_CrackPassword($params, $new);
     check($reply['status'] === 'success' && strpos(json_encode($reply), $new) === false &&
         \think\Db::$hostRows[841]['password'] === cmf_encrypt($new), 'must save confirmed password encrypted');
     $reset = array_slice(Client::$requests, $before);
-    check($reset[1][0] === 'POST' && $reset[1][1] === '/api/v1/provisions/billing-item/password-reset' &&
-        $reset[1][2]['json'] === ['password' => $new] && $reset[1][2]['headers']['Authorization'] === 'Bearer ' . $jwt &&
-        $reset[2][0] === 'GET' && $reset[2][1] === '/api/v1/provisions/billing-item/password-reset/80' &&
-        $reset[3][1] === '/api/v1/provisions/billing-item/access', 'wrong password-reset HTTP contract');
+    check($reset[0][0] === 'POST' && $reset[0][1] === '/api/v1/provisions/instances/42/password-reset' &&
+        $reset[0][2]['json'] === ['password' => $new] && $reset[0][2]['headers']['Authorization'] === 'Bearer ' . $jwt &&
+        $reset[1][0] === 'GET' && $reset[1][1] === '/api/v1/provisions/instances/42/password-reset/80' &&
+        $reset[2][1] === '/api/v1/provisions/instances/42/access', 'wrong password-reset HTTP contract');
     $before = \think\Db::$updates;
-    Client::$responses = [$live, ['code' => 200, 'data' => ['status' => 'succeeded']], $access];
+    Client::$responses = [['code' => 200, 'data' => ['status' => 'succeeded']], $access];
     check(oneclickvirt_CrackPassword($params, $new)['status'] === 'success' &&
         \think\Db::$updates === $before, 'confirmed retry should not rewrite the Mofang record');
     \think\Db::$hostRows[841]['dcimid'] = 99;
     $before = count(Client::$requests);
-    Client::$responses = [$live];
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
     check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
-        count(Client::$requests) === $before + 1, 'must not reset when the local instance mapping differs');
+        count(Client::$requests) === $before + 1 && \think\Db::$hostRows[841]['password'] === cmf_encrypt($new),
+        'must not save credential when the direct lookup was rejected');
 
     check(in_array('natadd', oneclickvirt_AllowFunction()['client'], true)
         && in_array('modifypass', oneclickvirt_AllowFunction()['client'], true), 'standard client callbacks missing');
@@ -259,7 +275,7 @@ namespace {
     check(isset(oneclickvirt_ClientArea($dual)['ipv6_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
         'IPv6 tab or opt-in proxy behavior changed');
     // Magic Finance can render the fragment before it executes any scripts.
-    \think\Db::$hostRows[841] = ['domain'=>'<billing-item>', 'domainstatus'=>'Active',
+    \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'<billing-item>', 'domainstatus'=>'Active',
         'dedicatedip'=>'192.0.2.41', 'port'=>22022, 'username'=>'test-login', 'password'=>'never-render-this'];
     $before = count(Client::$requests);
     $fragment = oneclickvirt_ClientAreaOutput($params, 'info');
@@ -271,50 +287,23 @@ namespace {
     $missing = oneclickvirt_getinfo($params);
     check($missing['status'] === 'error' && strpos($missing['msg'], 'domain') !== false,
         'invalid saved names must not trigger searches');
-    // Active orders without a dcimid recover it by exact domain, then
-    // fetch the authoritative instance by its ID, never by task ID or name.
-    $boundOrder = $live;
-    $boundOrder['data']['domain'] = 'test-841';
-    $boundOrder['data']['taskId'] = 999;
-    $boundOrder['data']['instance']['providerId'] = 2;
-    $boundGuest = ['code'=>200, 'data'=>[
-        'id'=>42, 'providerId'=>2, 'status'=>'running', 'publicIP'=>'192.0.2.42', 'sshPort'=>2222,
+    $boundGuest = ['code'=>200,'data'=>[
+        'id'=>42,'providerId'=>2,'name'=>'test-841','status'=>'running','publicIP'=>'192.0.2.42','sshPort'=>2222,
+        'password'=>'never-send-this-to-suspended',
     ]];
-    \think\Db::$hostRows[841] = ['serverid'=>3, 'domain'=>'test-841', 'dcimid'=>null, 'domainstatus'=>'Active',
-        'dedicatedip'=>'192.0.2.41', 'password'=>'existing-encrypted-guest'];
+    \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'test-841','dcimid'=>42,'domainstatus'=>'Active',
+        'dedicatedip'=>'192.0.2.41','password'=>'existing-encrypted-guest'];
     $before = count(Client::$requests);
-    Client::$responses = [$boundOrder, $boundGuest];
-    $info = oneclickvirt_getinfo($params);
-    $paths = array_column(array_slice(Client::$requests, $before), 1);
-    $saved = \think\Db::$hostRows[841];
-    check($info['status'] === 'success' && $info['data']['ip_address'] === '192.0.2.42'
-        && $paths === ['/api/v1/provisions/by-domain', '/api/v1/admin/instances/42']
-        && $saved['dcimid'] === 42 && $saved['domainstatus'] === 'Active'
-        && $saved['dedicatedip'] === '192.0.2.41' && $saved['password'] === 'existing-encrypted-guest',
-        'missing dcimid was not recovered by ID alone, or unrelated order data was overwritten');
-    $before = count(Client::$requests);
-    Client::$responses = [$boundGuest];
+    Client::$responses = [$boundGuest, ['code'=>200,'data'=>['usedMB'=>1]]];
     check(oneclickvirt_getinfo($params)['status'] === 'success'
-        && array_column(array_slice(Client::$requests, $before), 1) === ['/api/v1/admin/instances/42'],
-        'stored dcimid must be used directly after recovery');
-    \think\Db::$hostRows[841]['dcimid'] = 0;
-    $foreignOrder = $boundOrder;
-    $foreignOrder['data']['domain'] = 'test-999';
-    $before = count(Client::$requests);
-    Client::$responses = [$foreignOrder];
-    check(oneclickvirt_getinfo($params)['status'] === 'error' && count(Client::$requests) === $before + 1
-        && \think\Db::$hostRows[841]['dcimid'] === 0, 'unrelated order must not resolve a dcimid');
-    $wrongNode = $boundGuest;
-    $wrongNode['data']['providerId'] = 9;
-    Client::$responses = [$boundOrder, $wrongNode];
-    check(oneclickvirt_getinfo($params)['status'] === 'error' && \think\Db::$hostRows[841]['dcimid'] === 0,
-        'the detail response must match the configured provider before filling dcimid');
+        && array_column(array_slice(Client::$requests, $before), 1) === [
+            '/api/v1/admin/instances/42','/api/v1/provisions/instances/42/traffic'],
+        'information and traffic must read directly by stored ID');
     \think\Db::$hostRows[841]['domainstatus'] = 'Suspended';
-    $boundGuest['data']['password'] = 'never-send-this';
-    Client::$responses = [$boundOrder, $boundGuest];
+    Client::$responses = [$boundGuest, ['code'=>200,'data'=>[]]];
     $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
     check($info['status'] === 'success' && $info['data']['password'] === '',
-        'a recovered suspended order must not disclose the guest password');
+        'a suspended host must not disclose guest credentials');
     \think\Db::$hostRows[841]['domainstatus'] = 'Active';
     \think\Db::$hostRows[841]['dcimid'] = 0;
     $legacy = ['id'=>42, 'providerId'=>2, 'name'=>'test-841'];
@@ -328,23 +317,23 @@ namespace {
     \think\Db::$hostRows[900] = ['serverid'=>3, 'domain'=>'different-order', 'domainstatus'=>'Active', 'dcimid'=>42];
     $beforeOrder = \think\Db::$hostRows[841];
     $before = count(Client::$requests);
-    Client::$responses = [['code'=>404], $list, $guest, ['code'=>200,'data'=>['list'=>[]]]];
+    Client::$responses = [$list, $guest, ['code'=>200,'data'=>[]]];
     $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
     $paths = array_column(array_slice(Client::$requests, $before), 1);
     check($info['status'] === 'success' && $info['data']['password'] === ''
         && \think\Db::$hostRows[841] === array_replace($beforeOrder, ['dcimid'=>42])
         && \think\Db::$hostRows[900]['dcimid'] === 42
-        && $paths === ['/api/v1/provisions/by-domain','/api/v1/admin/instances','/api/v1/admin/instances/42','/api/v1/admin/traffic/instances'],
+        && $paths === ['/api/v1/admin/instances','/api/v1/admin/instances/42','/api/v1/provisions/instances/42/traffic'],
         'a unique legacy match may share an ID, must write only current dcimid and must not expose credentials');
     \think\Db::$hostRows[841]['dcimid'] = null;
-    Client::$responses = [['code'=>404], $list, $guest];
+    Client::$responses = [$list, $guest];
     $read = oneclickvirt_Sync($params);
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
         && $read['data']['password'] === '' && \think\Db::$hostRows[841]['dcimid'] === 42,
         'manual legacy sync should fill null dcimid without creating an order');
     // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
-    Client::$responses = [['code'=>404], ['code'=>404,'msg'=>'资源不存在'], $list, $guest];
+    Client::$responses = [['code'=>404,'msg'=>'资源不存在'], $list, $guest];
     $read = oneclickvirt_Sync($params);
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
         && \think\Db::$hostRows[841]['dcimid'] === 42 && $read['data']['password'] === ''
@@ -356,38 +345,51 @@ namespace {
     check($reply['status'] === 'error' && strpos($reply['msg'], '不支持 domain 查询') !== false
         && count(Client::$requests) === $before + 1, 'uninstalled domain route must not trigger a new create');
     $list['data']['list'][0]['providerId'] = 2;
-    Client::$responses = [['code'=>404], $list];
+    Client::$responses = [$list];
     $response = oneclickvirt_getinfo($params);
     check($response['status'] === 'error' && strpos($response['msg'], '同名') !== false && Client::$responses === []
         && \think\Db::$hostRows[841]['dcimid'] === 0,
         'multiple exact instances on the same node must not fetch details or change the order');
     unset(\think\Db::$hostRows[900]);
-    \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'test-841','domainstatus'=>'Pending'];
+    \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'test-841','domainstatus'=>'Active','dcimid'=>42];
     check(oneclickvirt_ClientAreaOutput($dual, 'nat_acl')['template'] === 'templates/nat.html'
         && oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl')['template'] === 'templates/ipv6.html',
         'legacy NAT and IPv6 templates must remain separate');
+    Client::$responses = [['code'=>200,'data'=>[['id'=>8,'hostPort'=>12443]]]];
+    $before = count(Client::$requests);
+    $ports = oneclickvirt_natlist($params + ['dcimid'=>999]);
+    check($ports['status'] === 'success' && ($ports['data'][0]['id'] ?? 0) === 8
+        && count(Client::$requests) === $before + 1
+        && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports'
+        && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
+        'NAT list must use only saved dcimid with its configured node');
     $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'udp'];
     $before = count(Client::$requests);
     check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,
         'UDP disabled but request went to controller');
-    Client::$responses = [$live, ['code'=>200,'data'=>['portId'=>8,'taskId'=>77]]];
+    Client::$responses = [['code'=>200,'data'=>['portId'=>8,'taskId'=>77]]];
     check(oneclickvirt_ipv6add($dual)['status'] === 'success', 'IPv6 add unexpectedly failed');
     $request = end(Client::$requests);
-    check($request[1] === '/api/v1/provisions/billing-item/ports'
+    check($request[1] === '/api/v1/provisions/instances/42/ports'
         && $request[2]['json']['manualPortLimit'] === 3 && $request[2]['json']['ipv6Enabled'] === true
         && $request[2]['json']['udpEnabled'] === true, 'port family or product policy missing');
     $GLOBALS['test_fields'] = ['post.portId'=>8];
-    Client::$responses = [$live, ['code'=>200,'data'=>['taskId'=>79]]];
-    check(oneclickvirt_natdel($params)['status'] === 'success' && end(Client::$requests)[1] === '/api/v1/provisions/billing-item/ports/8',
+    Client::$responses = [['code'=>200,'data'=>['taskId'=>79]]];
+    check(oneclickvirt_natdel($params)['status'] === 'success' && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports/8',
         'wrong owned port deletion route');
     $GLOBALS['test_fields'] = ['post.domainName'=>'vm.example.test','post.internalPort'=>8080,'post.internalIP'=>'192.0.2.91'];
-    Client::$responses = [$live, ['code'=>200,'data'=>['id'=>2]]];
+    Client::$responses = [['code'=>200,'data'=>['id'=>2]]];
     check(oneclickvirt_proxyadd($params)['status'] === 'success' &&
         !isset(end(Client::$requests)[2]['json']['internalIP']), 'proxy may not accept an arbitrary target');
-    Client::$responses = [$live, ['code'=>200,'data'=>['taskId'=>9,'status'=>'queued']]];
+    Client::$responses = [['code'=>200,'data'=>['taskId'=>9,'status'=>'queued']]];
     check(oneclickvirt_Reinstall($params + ['reinstall_os'=>'debian:12'])['status'] === 'success' &&
-        end(Client::$requests)[1] === '/api/v1/provisions/billing-item/reinstall', 'reinstall bypassed provision');
-    Client::$responses = [$live, ['code'=>200,'data'=>['usedMB'=>1024,'limitMB'=>2048,'remainingMB'=>1024]]];
+        end(Client::$requests)[1] === '/api/v1/provisions/instances/42/reinstall', 'reinstall bypassed provision');
+    \think\Db::$hostRows[841]['domainstatus'] = 'Suspended';
+    $before = count(Client::$requests);
+    Client::$responses = [];
+    check(oneclickvirt_natdel($params)['status'] === 'error' && count(Client::$requests) === $before,
+        'suspended orders cannot mutate NAT rules');
+    Client::$responses = [$boundGuest, ['code'=>200,'data'=>['usedMB'=>1024,'limitMB'=>2048,'remainingMB'=>1024]]];
     $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Suspended']);
     check($info['status'] === 'success' && $info['data']['password'] === '' && Client::$responses === [],
         'suspended orders must not fetch the guest password');

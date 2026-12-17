@@ -1,6 +1,6 @@
 # 魔方财务 OneClickVirt 模块
 
-可部署的 [`oneclickvirt/`](oneclickvirt/) 目录包含 PHP 入口和模板，测试单独保存在本目录。可以使用新主机订单测试；旧订单只有在商品节点内找到唯一同名实例时才会补写实例 ID。后端接口见 [Provision API](../../docs/provision-api.md)。
+可部署的 [`oneclickvirt/`](oneclickvirt/) 目录包含 PHP 入口和模板，测试单独保存在本目录。可以使用新主机服务测试；旧订单只有在商品节点内找到唯一同名实例时才会补写实例 ID。后端接口见 [Provision API](../../docs/provision-api.md)。
 
 1. 部署同一版本的 OneClickVirt 后端和 Web 前端。在魔方的服务器模块目录
    下复制或覆盖整个 [`oneclickvirt/`](oneclickvirt/) 目录：
@@ -25,10 +25,11 @@
    节点设为双向、倍率 1、每月 1 日重置；需要超额停机时设为 `stop`。
 4. 用新订单开通。定时任务通过 `oneclickvirt_FiveMinuteCron()` 收尾；
    部署仍需把该函数接到魔方现有的 cron 钩子。也可以点「同步状态」。
-   「实例信息」先显示已保存的数据。模块用魔方订单的 `domain` 和商品的节点 ID 查开通状态，
-   不发送或拼接 `externalRef`。如果旧单没有开通记录，可以读取同节点唯一同名实例的非敏感信息；
-   同名歧义会报错。确认唯一匹配后可补写当前订单的 `dcimid`，允许多个订单使用同一实例 ID；
-   按名称补写的响应不带密码，也不通过名称执行修改或删除。
+   开通及初次交付用 `host.domain` 和商品节点查询状态，不发送或拼接 `externalRef`。
+   已开通服务按 `host.dcimid` 查询状态、信息和流量，并执行电源、删除、重装、改密、套餐、
+   NAT/IPv6、反代等操作，不需要开通记录。若 ID 为空或已失效，「同步信息」可按保存的
+   `host.domain` 在同节点找唯一同名实例，核对详情后补写 `host.dcimid`。允许多个服务共用 ID；
+   重名则报错。按名称补写的响应不带密码，也不通过名称执行删除或改动实例。
    用「VNC」操作跳转到 OneClickVirt。管理员用自己的 OneClickVirt 账号登录后，
    在已有控制台里选择 VNC 或节点提供的容器/串口终端。这不是客户免登录入口。
 
@@ -45,12 +46,12 @@
 ## 管理边界
 
 - 魔方管理账务、提交开通和订单暂停；OneClickVirt 负责统计、超额处理和恢复。
-  PHP 不再定时扫描实例列表，也不维护另一套超额处理。只有手动读旧单信息时才检查同名实例。
+  PHP 不再定时扫描实例列表，也不维护另一套超额处理。已保存的 ID 无法使用时才检查同名实例。
   旧 `oneclickvirt_trafficSweep` 不应再从魔方 cron 单独调用。
 - 保留原来 11 个商品配置槽位。这个精简模块提供开通、查询、同步、开关机、
   暂停、解封、续费、删除、套餐更新、重置密码和控制台。NAT、IPv6、反代和重装见下节。
-  客户机密码由实例生成，只从受此订单和节点限制的独立 `/access` 接口取回，
-  写入魔方原有的客户机密码字段；开通状态、控制台链接和日志不会带密码。
+  改密后只从按实例 ID 和节点鉴权的 `/access` 核对当前客户机密码，再写入魔方原有密码字段。
+  开通状态、控制台链接和日志不会带密码。
 - 财务模块的 API 鉴权只用于 PHP 到 OneClickVirt 的服务端请求。VNC 链接
   只带实例编号，不带管理员令牌、临时票据或密码，实例编号不能授权连接。
 - 未收到响应就用同一订单重试；任务失败时先用后台任务编号排查。
@@ -72,8 +73,9 @@ node integrations/mofang/tests/templates_test.cjs
 - 魔方调标准服务器模块入口 `oneclickvirt_CrackPassword($params, $new_pass)`，
   不在 `AllowFunction` 里另注册。参数是实例的新登录密码，不是服务器配置里的 Hash。
   用已经同步到订单、正在运行的实例试。是否能改密取决于节点已有的改密能力。
-- 新增 `POST /api/v1/provisions/{provisionId}/password-reset`（JSON 字段 `password`）
-  和 `GET /api/v1/provisions/{provisionId}/password-reset/{taskId}`。只允许原操作员在有权限的订单节点上操作。排队返回 HTTP 202；状态响应不含密码。
+- 魔方改密走 `POST /api/v1/provisions/instances/{instanceId}/password-reset`（JSON 字段 `password`）
+  和 `GET /api/v1/provisions/instances/{instanceId}/password-reset/{taskId}`。服务端校验节点权限；
+  只有提交该任务的账号可以读它的状态。排队返回 HTTP 202；状态响应不含密码。
 - 不重装、不换实例 ID。魔方短暂查状态，确认成功且仍是当前密码后才加密写入。
   等待超时不代表失败，也不会写入密码。稍后点「同步状态」，或用同一密码重试。
   密码支持 8–64 个 ASCII 字符：英文字母、数字和 `!@#%^*_.+=?~-`。
@@ -82,7 +84,7 @@ node integrations/mofang/tests/templates_test.cjs
 
 - NAT/IPv6 页保留端口规则列表、逐条新增和删除。IPv6 映射需要实例和节点均为双栈 NAT；纯 IPv6 实例直接使用 IPv6 地址。自动端口不可删除。
   同一实例共用商品的手动端口上限（0 不限）和 UDP 开关。Provision 仅能操作此订单实例上的端口，不允许指定宿主机端口或自定义目标地址。
-- 重装仍用魔方原生 `Reinstall`。这会清除实例数据；完成后用「同步状态」更新实例编号、连接信息和新密码。订单的 Provision ID 不变。
+- 重装仍用魔方原生 `Reinstall`。这会清除实例数据；完成后用「同步状态」更新实例 ID，再打开实例信息查看连接信息。若原来有关联的 Provision 记录，重装也会保留其关联。
 - 实例信息和自助改密仍走魔方当前客户会话。只有激活订单的客户页面能取回自己的实例密码。财务侧的登录 JWT 不会返回给浏览器。
 - 反向代理保留原有动作；与原版一样，默认不显示客户页签。节点须启用域名绑定并使用 Agent；只支持 HTTP/HTTPS，绑定须先通过 DNS TXT 验证。
   目标地址取自订单实例，不能提交任意目标 IP。不恢复旧版的管理员代登录、任意节点命令或第二套流量停机逻辑。

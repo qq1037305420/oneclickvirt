@@ -21,7 +21,11 @@ func (s *Service) Power(ctx context.Context, actor Actor, id, action string) (ui
 	if err != nil {
 		return 0, err
 	}
-	state, err := s.GetTraffic(ctx, actor, id)
+	return s.powerInstance(ctx, actor, ref, action)
+}
+
+func (s *Service) powerInstance(ctx context.Context, actor Actor, ref Instance, action string) (uint, error) {
+	state, err := s.getInstanceTraffic(ctx, ref)
 	if err != nil {
 		return 0, err
 	}
@@ -62,35 +66,47 @@ type Resources struct {
 }
 
 func (s *Service) Resize(ctx context.Context, actor Actor, id string, input Resources) error {
+	req, err := makeInstanceResizeRequest(input)
+	if err != nil {
+		return err
+	}
+	ref, err := s.readyInstance(ctx, actor, id)
+	if err != nil {
+		return err
+	}
+	return resizeInstance(actor, ref, req)
+}
+
+func makeInstanceResizeRequest(input Resources) (admin.UpdateInstanceRequest, error) {
 	req := admin.UpdateInstanceRequest{ProvidedFields: map[string]bool{}}
 	if input.CPU != nil {
 		if *input.CPU < 1 || *input.CPU > 4096 {
-			return ErrInvalid
+			return admin.UpdateInstanceRequest{}, ErrInvalid
 		}
 		req.CPU = *input.CPU
 		req.ProvidedFields["cpu"] = true
 	}
 	if input.Memory != nil {
 		if *input.Memory < 1 || *input.Memory > 16777216 {
-			return ErrInvalid
+			return admin.UpdateInstanceRequest{}, ErrInvalid
 		}
 		req.Memory = *input.Memory
 		req.ProvidedFields["memory"] = true
 	}
 	if input.Disk != nil {
 		if *input.Disk < 1 || *input.Disk > 1<<30 {
-			return ErrInvalid
+			return admin.UpdateInstanceRequest{}, ErrInvalid
 		}
 		req.Disk = *input.Disk
 		req.ProvidedFields["disk"] = true
 	}
 	if len(req.ProvidedFields) == 0 {
-		return ErrInvalid
+		return admin.UpdateInstanceRequest{}, ErrInvalid
 	}
-	ref, err := s.readyInstance(ctx, actor, id)
-	if err != nil {
-		return err
-	}
+	return req, nil
+}
+
+func resizeInstance(actor Actor, ref Instance, req admin.UpdateInstanceRequest) error {
 	req.ID = ref.ID
 	if err := instance.NewService(task.GetTaskService()).UpdateInstance(req, actor.ProviderOwnerID); err != nil {
 		return ErrInstanceNotReady

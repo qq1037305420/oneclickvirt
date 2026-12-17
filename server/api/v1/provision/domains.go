@@ -46,6 +46,10 @@ func ListDomains(c *gin.Context) {
 	if vm == nil {
 		return
 	}
+	listDomains(c, vm, 0)
+}
+
+func listDomains(c *gin.Context, vm *service.Instance, userID uint) {
 	domains, err := (&domain.Service{}).GetInstanceDomains(vm.ID)
 	if err != nil {
 		writeError(c, err)
@@ -53,7 +57,7 @@ func ListDomains(c *gin.Context) {
 	}
 	items := make([]provisionDomain, 0, len(domains))
 	for _, row := range domains {
-		if row.UserID == 0 && row.ProviderID == vm.ProviderID {
+		if row.UserID == userID && row.ProviderID == vm.ProviderID {
 			items = append(items, provisionDomainView(row))
 		}
 	}
@@ -65,6 +69,10 @@ func DomainVerification(c *gin.Context) {
 	if vm == nil {
 		return
 	}
+	domainVerification(c, scope)
+}
+
+func domainVerification(c *gin.Context, scope string) {
 	challenge, err := (&domain.Service{}).GetProvisionDomainVerification(scope, c.Query("domainName"))
 	if err != nil {
 		writeError(c, service.ErrInvalid)
@@ -78,6 +86,10 @@ func CreateDomain(c *gin.Context) {
 	if vm == nil {
 		return
 	}
+	createDomain(c, vm, 0, scope)
+}
+
+func createDomain(c *gin.Context, vm *service.Instance, userID uint, scope string) {
 	var req struct {
 		DomainName   string `json:"domainName"`
 		InternalPort int    `json:"internalPort"`
@@ -86,7 +98,7 @@ func CreateDomain(c *gin.Context) {
 	if !readJSON(c, &req) {
 		return
 	}
-	row, err := (&domain.Service{}).CreateProvisionDomain(vm.ID, vm.ProviderID, scope, req.DomainName, req.Protocol, req.InternalPort)
+	row, err := (&domain.Service{}).CreateBoundInstanceDomain(userID, vm.ID, vm.ProviderID, scope, req.DomainName, req.Protocol, req.InternalPort)
 	if err != nil {
 		if row != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "Domain saved but proxy configuration has not been applied; check domain status.", "data": provisionDomainView(*row)})
@@ -103,12 +115,16 @@ func DeleteDomain(c *gin.Context) {
 	if vm == nil {
 		return
 	}
+	deleteDomain(c, vm, 0)
+}
+
+func deleteDomain(c *gin.Context, vm *service.Instance, userID uint) {
 	id, err := strconv.ParseUint(c.Param("domainId"), 10, strconv.IntSize)
 	if err != nil || id == 0 {
 		writeError(c, service.ErrNotFound)
 		return
 	}
-	if err := (&domain.Service{}).DeleteProvisionDomain(vm.ID, vm.ProviderID, uint(id)); err != nil {
+	if err := (&domain.Service{}).DeleteBoundInstanceDomain(userID, vm.ID, vm.ProviderID, uint(id)); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "Domain unavailable or proxy removal not yet confirmed."})
 		return
 	}

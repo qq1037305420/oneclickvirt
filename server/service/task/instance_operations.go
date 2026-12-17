@@ -752,7 +752,7 @@ func (s *TaskService) executeResetPasswordTask(ctx context.Context, task *adminM
 		return fmt.Errorf("只有运行中的实例才能重置密码")
 	}
 
-	if taskReq.ProvisionID != "" {
+	if taskReq.ProvisionID != "" || taskReq.DirectOperatorID != 0 {
 		return s.runBillingPassword(ctx, task, instance, taskReq)
 	}
 

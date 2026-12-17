@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"oneclickvirt/global"
 	"oneclickvirt/model/admin"
 	"oneclickvirt/model/provider"
 	"oneclickvirt/service/resources"
@@ -55,6 +56,69 @@ func (s *Service) portTarget(ctx context.Context, actor Actor, id string) (Insta
 	return s.readyInstance(ctx, actor, id)
 }
 
+// NewDirectPortService does not start task workers to read a port list.
+func NewDirectPortService() *Service {
+	return &Service{db: global.APP_DB, notify: func() {
+		if global.APP_SCHEDULER != nil {
+			global.APP_SCHEDULER.TriggerTaskProcessing()
+		}
+	}}
+}
+
+// directPortTarget is only for authenticated administrative integrations
+// working with legacy instances. No service token may use a direct ID.
+func (s *Service) directPortTarget(ctx context.Context, actor Actor, providerID, instanceID uint, domain string) (Instance, error) {
+	if err := s.available(actor); err != nil {
+		return Instance{}, err
+	}
+	if actor.BoundProviderID != 0 || providerID == 0 || instanceID == 0 || !namePattern.MatchString(domain) {
+		return Instance{}, ErrNotFound
+	}
+	db := s.db.WithContext(ctx)
+	if err := verifyProvider(db, actor, providerID, false); err != nil {
+		return Instance{}, err
+	}
+	var guest provider.Instance
+	err := db.Select("id", "name", "provider_id").Where("id = ? AND provider_id = ?", instanceID, providerID).Take(&guest).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Instance{}, ErrNotFound
+	}
+	if err != nil {
+		return Instance{}, err
+	}
+	if guest.Name != domain {
+		return Instance{}, ErrNotFound
+	}
+	return Instance{ID: guest.ID, Name: guest.Name, ProviderID: guest.ProviderID}, nil
+}
+
+func (s *Service) GetInstancePorts(ctx context.Context, actor Actor, providerID, instanceID uint, domain string) ([]PortView, error) {
+	vm, err := s.directPortTarget(ctx, actor, providerID, instanceID, domain)
+	if err != nil {
+		return nil, err
+	}
+	return s.getPorts(ctx, vm)
+}
+
+func (s *Service) CreateInstancePort(ctx context.Context, actor Actor, providerID, instanceID uint, domain string, in PortInput) (PortJob, error) {
+	if !validatePortInput(in) {
+		return PortJob{}, ErrInvalid
+	}
+	vm, err := s.directPortTarget(ctx, actor, providerID, instanceID, domain)
+	if err != nil {
+		return PortJob{}, err
+	}
+	return s.createPort(ctx, actor, vm, in)
+}
+
+func (s *Service) DeleteInstancePort(ctx context.Context, actor Actor, providerID, instanceID uint, domain string, portID uint) (PortJob, error) {
+	vm, err := s.directPortTarget(ctx, actor, providerID, instanceID, domain)
+	if err != nil {
+		return PortJob{}, err
+	}
+	return s.deletePort(ctx, actor, vm, portID)
+}
+
 func (s *Service) portRows(ctx context.Context, vm Instance) (ports []provider.Port, err error) {
 	err = s.db.WithContext(ctx).Where("instance_id = ? AND provider_id = ?", vm.ID, vm.ProviderID).Order("id").Find(&ports).Error
 	return
@@ -65,6 +129,10 @@ func (s *Service) GetPorts(ctx context.Context, actor Actor, id string) ([]PortV
 	if err != nil {
 		return nil, err
 	}
+	return s.getPorts(ctx, vm)
+}
+
+func (s *Service) getPorts(ctx context.Context, vm Instance) ([]PortView, error) {
 	ports, err := s.portRows(ctx, vm)
 	if err != nil {
 		return nil, err
@@ -91,6 +159,10 @@ func (s *Service) CreatePort(ctx context.Context, actor Actor, id string, in Por
 	if err != nil {
 		return PortJob{}, err
 	}
+	return s.createPort(ctx, actor, vm, in)
+}
+
+func (s *Service) createPort(ctx context.Context, actor Actor, vm Instance, in PortInput) (PortJob, error) {
 	lk := &portLocks[vm.ID%uint(len(portLocks))]
 	lk.Lock()
 	defer lk.Unlock()
@@ -135,11 +207,15 @@ func (s *Service) DeletePort(ctx context.Context, actor Actor, id string, portID
 	if err != nil {
 		return PortJob{}, err
 	}
+	return s.deletePort(ctx, actor, vm, portID)
+}
+
+func (s *Service) deletePort(ctx context.Context, actor Actor, vm Instance, portID uint) (PortJob, error) {
 	lk := &portLocks[vm.ID%uint(len(portLocks))]
 	lk.Lock()
 	defer lk.Unlock()
 	var p provider.Port
-	err = s.db.WithContext(ctx).Where("id = ? AND instance_id = ? AND provider_id = ?", portID, vm.ID, vm.ProviderID).Take(&p).Error
+	err := s.db.WithContext(ctx).Where("id = ? AND instance_id = ? AND provider_id = ?", portID, vm.ID, vm.ProviderID).Take(&p).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return PortJob{}, ErrNotFound
 	}
