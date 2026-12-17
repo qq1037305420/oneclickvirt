@@ -734,12 +734,24 @@ function oneclickvirt_ClientAreaOutput($params, $key)
     if ($key === 'proxy_acl') {
         return ['template' => 'templates/proxy.html', 'vars' => $vars];
     }
-    if ($key === 'nat_acl' || $key === 'ipv6_acl') {
+    if ($key === 'nat_acl') {
         $limit = (int) ($params['configoptions']['nat_limit'] ?? 5);
         $udp = (string) ($params['configoptions']['udp_enabled'] ?? 'false') === 'true';
-        $vars += ['mapping_prefix' => $key === 'ipv6_acl' ? 'ipv6' : 'nat', 'nat_limit_text' => $limit > 0 ? (string) $limit : '不限',
-            'udp_enabled' => $udp ? '1' : '0'];
-        return ['template' => 'templates/ports.html', 'vars' => $vars];
+        $vars += [
+            'nat_limit_text' => $limit > 0 ? (string) $limit : '不限',
+            'udp_text' => $udp ? '已开通' : '未开通',
+            'protocol_options' => '<option value="tcp">TCP</option>' . ($udp
+                ? '<option value="udp">UDP</option><option value="both">TCP+UDP</option>' : ''),
+        ];
+        return ['template' => 'templates/nat.html', 'vars' => $vars];
+    }
+    if ($key === 'ipv6_acl') {
+        $savedIp = $service > 0 ? Db::name('host')->where('id', $service)->value('assignedips') : '';
+        $vars += [
+            'initial_network_type' => htmlspecialchars(oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'initial_public_ipv6' => htmlspecialchars((string) ($savedIp ?: '—'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+        ];
+        return ['template' => 'templates/ipv6.html', 'vars' => $vars];
     }
     return '';
 }

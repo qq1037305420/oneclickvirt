@@ -9,7 +9,6 @@ name: Build tested Provision preview
       - 'web/**'
       - 'scripts/**'
       - 'integrations/mofang/**'
-      - 'oneclickvirt.php'
 
 concurrency:
   group: tested-provision-preview-${{ github.ref }}
@@ -42,7 +41,7 @@ jobs:
           persist-credentials: false
       - run: |
           php -v
-          php -l oneclickvirt.php
+          php -l integrations/mofang/oneclickvirt/oneclickvirt.php
           php integrations/mofang/tests/module_test.php
           node integrations/mofang/tests/templates_test.cjs
 
@@ -127,12 +126,12 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/oneclickvirt"
-          cp oneclickvirt.php integrations/mofang/README.md "$tmp/oneclickvirt/"
+          cp integrations/mofang/oneclickvirt/oneclickvirt.php integrations/mofang/README.md "$tmp/oneclickvirt/"
           cp -R integrations/mofang/oneclickvirt/templates "$tmp/oneclickvirt/"
           printf 'commit=%s\n' "$GITHUB_SHA" > "$tmp/oneclickvirt/BUILD-INFO"
           (cd "$tmp" && zip -qr "$GITHUB_WORKSPACE/dist/$mofang" oneclickvirt)
           unzip -t "dist/$mofang"
-          unzip -p "dist/$mofang" oneclickvirt/oneclickvirt.php | cmp oneclickvirt.php -
+          unzip -p "dist/$mofang" oneclickvirt/oneclickvirt.php | cmp integrations/mofang/oneclickvirt/oneclickvirt.php -
           tar -xOzf "dist/$controller" oneclickvirt/BUILD-INFO | grep -F "commit=$GITHUB_SHA"
           (cd dist && sha256sum "$controller" "$mofang" > SHA256SUMS && sha256sum --strict --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,22 +1,54 @@
-<section data-ocv-view="proxy" data-ocv-id="{$service_id}" data-ocv-api="{$MODULE_CUSTOM_API}">
-    <form>
-        <label>域名 <input name="domainName" required></label>
-        <label>实例端口 <input name="internalPort" type="number" min="1" max="65535" required></label>
-        <label>协议 <select name="protocol"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
-        <button type="button" data-proof>查看 DNS 验证记录</button><button type="submit">绑定</button>
-    </form>
-    <p role="status"></p><ul></ul>
-</section>
+<div class="container-fluid" data-ocv-view="proxy" data-ocv-api="{$MODULE_CUSTOM_API}">
+    <div class="card shadow">
+        <div class="card-header py-2">
+            <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-globe mr-2"></i>反向代理（域名绑定）</h6>
+        </div>
+        <div class="card-body">
+            <form id="proxy-form" class="form-inline mb-3">
+                <input type="text" id="proxy-domainName" name="domainName" class="form-control form-control-sm mr-2 mb-2" placeholder="域名，如 app.example.com" style="width:220px;" required>
+                <input type="number" id="proxy-internalPort" name="internalPort" class="form-control form-control-sm mr-2 mb-2" placeholder="内部端口" min="1" max="65535" style="width:110px;" required>
+                <select id="proxy-protocol" name="protocol" class="form-control form-control-sm mr-2 mb-2" style="width:90px;">
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                </select>
+                <button class="btn btn-outline-secondary btn-sm mr-2 mb-2" type="button" data-proof>查看 DNS 验证记录</button>
+                <button class="btn btn-primary btn-sm mb-2" type="submit">添加绑定</button>
+            </form>
+            <div id="proxy-msg" class="alert d-none"></div>
+            <table class="table table-bordered table-sm mb-0">
+                <thead>
+                    <tr>
+                        <th>域名</th>
+                        <th>协议</th>
+                        <th>内部地址</th>
+                        <th>状态</th>
+                        <th>证书</th>
+                        <th style="width:90px;">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="proxy-list">
+                    <tr><td colspan="6" class="text-center text-muted">加载中...</td></tr>
+                </tbody>
+            </table>
+            <div class="text-muted mt-2" style="font-size:13px;">
+                <i class="fas fa-info-circle mr-1"></i>域名解析到节点后生效；仅 Agent 模式节点支持域名绑定，失败原因以提示为准。
+            </div>
+        </div>
+    </div>
+</div>
+
 <script>
 (function () {
+    const labels = new Map(Object.entries({active:'已启用', pending:'待配置', disabled:'已禁用',
+        inactive:'未启用', deleting:'解绑中', deleted:'已解绑', failed:'绑定失败', error:'异常'}));
     const message = (text, fallback) => typeof text === 'string' && /[\u3400-\u9fff]/.test(text) ? text : fallback;
-    const domainLabels = new Map(Object.entries({
-        active:'已启用', pending:'待配置', deleting:'解绑中', deleted:'已解绑',
-        disabled:'已禁用', inactive:'未启用', failed:'绑定失败', error:'异常',
-    }));
     function mount(panel) {
         panel.dataset.ocvMounted = '1';
-        const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
+        const form = panel.querySelector('form'), status = panel.querySelector('#proxy-msg'), rows = panel.querySelector('tbody');
+        function notice(text, ok) {
+            status.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+            status.textContent = text;
+        }
         async function call(func, fields) {
             const url = new URL(panel.dataset.ocvApi, location.href);
             const route = /(?:^|\/)provision\/custom(?:\/|$)/i;
@@ -31,38 +63,44 @@
             if (!r.ok || !['success','200'].includes(String(data.status))) throw new Error(message(data.msg, '操作失败，请稍后重试。'));
             return data;
         }
+        function empty(text) {
+            rows.replaceChildren();
+            const cell = rows.insertRow().insertCell();
+            cell.colSpan = 6; cell.className = 'text-center text-muted'; cell.textContent = text;
+        }
         async function load() {
             try {
-                const list = panel.querySelector('ul');
-                const data = (await call('proxylist')).data || [];
-                list.replaceChildren();
+                const {data} = await call('proxylist');
+                if (!Array.isArray(data) || !data.length) { empty('暂无绑定。'); return; }
+                rows.replaceChildren();
                 for (const rule of data) {
-                    const item = document.createElement('li'), button = document.createElement('button');
-                    item.textContent = rule.domainName + ' / ' + rule.protocol + ':' + rule.internalPort + ' / ' + (domainLabels.get(rule.status) || '状态待确认') + ' ';
-                    button.type = 'button'; button.textContent = '删除';
-                    button.onclick = async function () {
-                        if (!window.confirm('删除这条域名绑定？')) return;
-                        try { status.textContent = message((await call('proxydel',{domainId:rule.id})).msg, '域名解绑请求已受理。'); await load(); }
-                        catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
+                    const row = rows.insertRow();
+                    [rule.domainName, String(rule.protocol || '—').toUpperCase(), rule.internalPort,
+                        labels.get(rule.status) || '状态待确认', '—'].forEach(value => { row.insertCell().textContent = value || '—'; });
+                    const button = document.createElement('button');
+                    button.type = 'button'; button.className = 'btn btn-danger btn-sm'; button.textContent = '删除';
+                    button.onclick = async () => {
+                        if (!window.confirm('确定删除该域名绑定？')) return;
+                        try { notice(message((await call('proxydel', {domainId:rule.id})).msg, '解绑请求已受理。'), true); await load(); }
+                        catch (e) { notice(message(e.message, '解绑未确认。'), false); }
                     };
-                    item.append(button); list.append(item);
+                    row.insertCell().appendChild(button);
                 }
-            } catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
+            } catch (e) { empty(message(e.message, '域名列表加载失败，请刷新后重试。')); }
         }
-        panel.querySelector('[data-proof]').onclick = async function () {
+        panel.querySelector('[data-proof]').onclick = async () => {
             try {
-                const data = (await call('proxyverification',new FormData(form))).data;
-                status.textContent = data.name + ' TXT ' + data.value;
-            } catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
+                const {data} = await call('proxyverification', new FormData(form));
+                notice('请添加 TXT 记录：' + data.name + ' → ' + data.value, true);
+            } catch (e) { notice(message(e.message, '暂时无法获取 DNS 验证记录。'), false); }
         };
-        form.onsubmit = async function (e) {
+        form.onsubmit = async e => {
             e.preventDefault();
-            try { status.textContent = message((await call('proxyadd',new FormData(form))).msg, '域名绑定请求已受理。'); await load(); }
-            catch (e) { status.textContent = message(e.message, '域名操作未完成，请重试。'); }
+            try { notice(message((await call('proxyadd', new FormData(form))).msg, '域名绑定请求已受理。'), true); await load(); }
+            catch (e) { notice(message(e.message, '域名绑定未确认。'), false); }
         };
         load();
     }
-    // 魔方可能把片段的脚本移到别处执行，不能依赖 currentScript 的位置。
     document.querySelectorAll('[data-ocv-view="proxy"]:not([data-ocv-mounted])').forEach(mount);
 }());
 </script>

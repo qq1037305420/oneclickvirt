@@ -1,0 +1,145 @@
+<div class="container-fluid" data-ocv-view="ports" data-ocv-prefix="ipv6" data-ocv-api="{$MODULE_CUSTOM_API}">
+    <div class="card shadow">
+        <div class="card-header py-2">
+            <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-network-wired mr-2"></i>IPv6</h6>
+        </div>
+        <div class="card-body">
+            <table class="table table-bordered table-sm mb-3">
+                <tr>
+                    <th style="width:160px;">网络类型</th>
+                    <td><span data-network>{$initial_network_type|raw}</span></td>
+                </tr>
+                <tr>
+                    <th>内网 IPv6</th>
+                    <td><span data-private-ipv6>—</span></td>
+                </tr>
+                <tr>
+                    <th>公网 IPv6</th>
+                    <td><span data-public-ipv6>{$initial_public_ipv6|raw}</span></td>
+                </tr>
+            </table>
+
+            <h6 class="font-weight-bold mb-2">IPv6 端口映射</h6>
+            <form id="ipv6-form" class="form-inline mb-3">
+                <input type="number" id="ipv6-guestPort" name="guestPort" class="form-control form-control-sm mr-2 mb-2" placeholder="内网端口" min="1" max="65535" style="width:110px;" required>
+                <select id="ipv6-protocol" name="protocol" class="form-control form-control-sm mr-2 mb-2" style="width:90px;">
+                    <option value="tcp">TCP</option>
+                </select>
+                <input type="text" id="ipv6-description" name="description" class="form-control form-control-sm mr-2 mb-2" placeholder="用途说明（可选）" maxlength="100" style="width:180px;">
+                <button class="btn btn-primary btn-sm mb-2" type="submit">添加 IPv6 映射</button>
+            </form>
+            <div id="ipv6-msg" class="alert d-none"></div>
+            <table class="table table-bordered table-sm mb-0">
+                <thead>
+                    <tr>
+                        <th>协议</th>
+                        <th>内网端口</th>
+                        <th>公网端口</th>
+                        <th>IPv6 地址</th>
+                        <th>状态</th>
+                        <th style="width:90px;">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="ipv6-list">
+                    <tr><td colspan="6" class="text-center text-muted">加载中...</td></tr>
+                </tbody>
+            </table>
+            <div class="text-muted mt-2" style="font-size:13px;">
+                <i class="fas fa-info-circle mr-1"></i>IPv6 映射需节点为双栈 NAT 模式且已分配 IPv6；映射为异步任务，稍后自动刷新。
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    const portLabels = new Map(Object.entries({
+        active:'正常', pending:'待配置', creating:'创建中', deleting:'删除中', deleted:'已删除',
+        failed:'配置失败', error:'异常', inactive:'未启用', disabled:'已禁用',
+    }));
+    const message = (text, fallback) => typeof text === 'string' && /[\u3400-\u9fff]/.test(text) ? text : fallback;
+    function mount(panel) {
+        panel.dataset.ocvMounted = '1';
+        const get = selector => panel.querySelector(selector);
+        const ipv6 = panel.dataset.ocvPrefix === 'ipv6';
+        const form = get('form'), status = get('.alert'), rows = get('tbody');
+        function notice(text, ok) {
+            status.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+            status.textContent = text;
+        }
+        async function call(op, fields) {
+            const url = new URL(panel.dataset.ocvApi, location.href);
+            const route = /(?:^|\/)provision\/custom(?:\/|$)/i;
+            if (url.origin !== location.origin || !(route.test(url.pathname) || route.test(url.searchParams.get('s') || ''))) {
+                throw new Error('魔方实例操作地址无效');
+            }
+            const body = new URLSearchParams(fields || {});
+            body.set('func', op === 'getinfo' ? op : panel.dataset.ocvPrefix + op);
+            const response = await fetch(url, {method:'POST', body, credentials:'same-origin',referrerPolicy:'no-referrer', redirect:'error'});
+            let result = await response.json();
+            if (String(result.status) === '200' && result.data && result.data.status) result = result.data;
+            if (!response.ok || !['success', '200'].includes(String(result.status))) throw new Error(message(result.msg, '端口操作失败，请稍后重试。'));
+            return result;
+        }
+        function empty(text, failed) {
+            rows.replaceChildren();
+            const cell = rows.insertRow().insertCell();
+            cell.colSpan = 6;
+            cell.className = 'text-center ' + (failed ? 'text-danger' : 'text-muted');
+            cell.textContent = text;
+        }
+        async function refresh() {
+            try {
+                const data = (await call('list')).data;
+                const list = Array.isArray(data) ? data.filter(rule => !ipv6 || rule.ipv6Enabled) : [];
+                if (!list.length) { empty('暂无规则。', false); return; }
+                rows.replaceChildren();
+                for (const rule of list) {
+                    const row = rows.insertRow();
+                    const ports = rule.hostPortEnd > rule.hostPort ? rule.hostPort + '–' + rule.hostPortEnd : rule.hostPort;
+                    const values = [String(rule.protocol || '—').toUpperCase(), rule.guestPort, ports];
+                    if (ipv6) values.push(rule.ipv6Address || '—');
+                    values.push(portLabels.get(rule.status) || '状态待确认');
+                    if (!ipv6) values.push(rule.description || '—');
+                    values.forEach(value => { row.insertCell().textContent = value == null ? '—' : value; });
+                    const cell = row.insertCell();
+                    if (rule.isAutomatic || ['pending','deleting'].includes(rule.status)) { cell.textContent = '—'; continue; }
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn btn-danger btn-sm';
+                    button.textContent = '删除';
+                    button.onclick = async () => {
+                        if (!window.confirm('确定删除该端口映射？')) return;
+                        button.disabled = true;
+                        try {
+                            notice(message((await call('del', {portId:rule.id})).msg, '端口删除请求已受理。'), true);
+                            setTimeout(refresh, 2000);
+                        } catch (e) { notice(message(e.message, '端口删除未确认。'), false); button.disabled = false; }
+                    };
+                    cell.appendChild(button);
+                }
+            } catch (e) { empty(message(e.message, '端口规则加载失败，请刷新后重试。'), true); }
+        }
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const button = form.querySelector('[type=submit]');
+            button.disabled = true;
+            try {
+                notice(message((await call('add', new FormData(form))).msg, '端口映射请求已受理。'), true);
+                form.reset(); setTimeout(refresh, 2000);
+            } catch (e) { notice(message(e.message, '端口映射未确认。'), false); }
+            finally { button.disabled = false; }
+        };
+        if (ipv6) {
+            call('getinfo').then(({data}) => {
+                if (!data) return;
+                if (data.network_type_text) get('[data-network]').textContent = data.network_type_text;
+                if (data.ipv6_address) get('[data-private-ipv6]').textContent = data.ipv6_address;
+                if (data.public_ipv6) get('[data-public-ipv6]').textContent = data.public_ipv6;
+            }).catch(() => {});
+        }
+        refresh();
+    }
+    document.querySelectorAll('[data-ocv-view="ports"]:not([data-ocv-mounted])').forEach(mount);
+}());
+</script>

@@ -1,19 +1,18 @@
 # 魔方财务 OneClickVirt 模块
 
-完整的 PHP 入口是仓库根目录的 [`oneclickvirt.php`](../../oneclickvirt.php)，
-配套模板和测试保存在本目录。使用新主机订单测试，模块不会认领按旧 API
+可部署的 [`oneclickvirt/`](oneclickvirt/) 目录包含 PHP 入口和模板，测试单独保存在本目录。使用新主机订单测试，模块不会认领按旧 API
 创建的同名机器。后端接口见 [Provision API](../../docs/provision-api.md)。
 
 1. 部署同一版本的 OneClickVirt 后端和 Web 前端。在魔方的服务器模块目录
-   下创建或更新 `oneclickvirt/`，把仓库根目录的 `oneclickvirt.php` 和
-   本目录下的 [`oneclickvirt/templates/`](oneclickvirt/templates/) 一起复制进去：
+   下复制或覆盖整个 [`oneclickvirt/`](oneclickvirt/) 目录：
 
    ```text
    oneclickvirt/
    ├── oneclickvirt.php
    └── templates/
        ├── info.html
-       ├── ports.html
+       ├── nat.html
+       ├── ipv6.html
        └── proxy.html
    ```
 
@@ -62,7 +61,7 @@
 ## 本地检查
 
 ```sh
-php -l oneclickvirt.php
+php -l integrations/mofang/oneclickvirt/oneclickvirt.php
 php integrations/mofang/tests/module_test.php
 node integrations/mofang/tests/templates_test.cjs
 ```

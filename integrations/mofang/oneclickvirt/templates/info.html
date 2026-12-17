@@ -1,28 +1,67 @@
-<section data-ocv-view="info" data-ocv-id="{$service_id}" data-ocv-api="{$MODULE_CUSTOM_API}">
-    <dl>
-        <dt>实例</dt><dd>{$initial_instance_name|raw}</dd>
-        <dt>状态</dt><dd>{$initial_status_text|raw}</dd>
-        <dt>IPv4</dt><dd>{$initial_ip_address|raw}</dd>
-        <dt>公网 IPv6</dt><dd>{$initial_public_ipv6|raw}</dd>
-        <dt>网络类型</dt><dd>{$initial_network_type|raw}</dd>
-        <dt>SSH 端口</dt><dd>{$initial_ssh_port|raw}</dd>
-        <dt>实例用户</dt><dd>{$initial_username|raw}</dd>
-    </dl><p role="status"></p>
-    <button type="button" data-refresh>刷新信息</button>
-    <form>
-        <label>新密码 <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="64" required></label>
-        <label>确认密码 <input name="password2" type="password" autocomplete="new-password" minlength="8" maxlength="64" required></label>
-        <button type="submit">重置实例密码</button>
-    </form>
-</section>
+<div class="container-fluid" data-ocv-view="info" data-ocv-api="{$MODULE_CUSTOM_API}">
+    <div class="card shadow">
+        <div class="card-header py-2 d-flex justify-content-between align-items-center">
+            <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-server mr-2"></i>容器信息</h6>
+            <button class="btn btn-outline-primary btn-sm" type="button" data-refresh><i class="fas fa-sync-alt mr-1"></i>同步信息</button>
+        </div>
+        <div class="card-body">
+            <div id="info-msg" class="alert d-none"></div>
+            <table class="table table-bordered table-sm mb-4">
+                <tr>
+                    <th style="width:160px;">实例名称</th>
+                    <td id="info-name">{$initial_instance_name|raw}</td>
+                </tr>
+                <tr>
+                    <th>IP地址</th>
+                    <td id="info-ip">{$initial_ip_address|raw}</td>
+                </tr>
+                <tr>
+                    <th>SSH端口</th>
+                    <td id="info-port">{$initial_ssh_port|raw}</td>
+                </tr>
+                <tr>
+                    <th>用户名</th>
+                    <td id="info-username">{$initial_username|raw}</td>
+                </tr>
+                <tr>
+                    <th>密码</th>
+                    <td>
+                        <span id="info-password">—</span>
+                        <button class="btn btn-sm btn-outline-secondary ml-2" type="button" data-show disabled>显示/隐藏</button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" data-copy disabled>复制</button>
+                    </td>
+                </tr>
+                <tr>
+                    <th>剩余流量</th>
+                    <td id="info-traffic">待同步</td>
+                </tr>
+            </table>
+            <form class="form-inline mb-0">
+                <input class="form-control form-control-sm mr-2 mb-2" name="password" type="password" autocomplete="new-password" placeholder="新密码" minlength="8" maxlength="64" required>
+                <input class="form-control form-control-sm mr-2 mb-2" name="password2" type="password" autocomplete="new-password" placeholder="确认新密码" minlength="8" maxlength="64" required>
+                <button class="btn btn-outline-primary btn-sm mb-2" type="submit">重置实例密码</button>
+            </form>
+        </div>
+    </div>
+</div>
+
 <script>
 (function () {
     const message = (text, fallback) => typeof text === 'string' && /[\u3400-\u9fff]/.test(text) ? text : fallback;
     function mount(panel) {
         panel.dataset.ocvMounted = '1';
-        const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
-        const keys = {instance_name:'实例',status_text:'状态',ip_address:'IPv4',public_ipv6:'公网 IPv6',ipv6_address:'实例 IPv6',network_type_text:'网络类型',ssh_port:'SSH 端口',
-                      username:'实例用户',password:'实例密码',traffic_text:'本周期流量'};
+        const get = selector => panel.querySelector(selector);
+        const form = get('form'), status = get('#info-msg'), password = get('#info-password');
+        const show = get('[data-show]'), copy = get('[data-copy]');
+        let secret = '', shown = false;
+        function notice(text, ok) {
+            status.className = 'alert ' + (ok ? 'alert-success' : 'alert-danger');
+            status.textContent = text;
+        }
+        function clearSecret() {
+            secret = ''; shown = false; password.textContent = '—';
+            show.disabled = copy.disabled = true;
+        }
         async function call(op, fields) {
             const url = new URL(panel.dataset.ocvApi, location.href);
             const route = /(?:^|\/)provision\/custom(?:\/|$)/i;
@@ -34,43 +73,55 @@
             const r = await fetch(url, {method:'POST',body,credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'});
             let data = await r.json();
             if (String(data.status) === '200' && data.data && data.data.status) data = data.data;
-            if (!r.ok || !['success','200'].includes(String(data.status))) throw new Error(message(data.msg, '操作失败，请稍后重试。'));
+            if (!r.ok || !['success', '200'].includes(String(data.status))) throw new Error(message(data.msg, '操作失败，请稍后重试。'));
             return data;
         }
-        async function load() {
+        async function load(notify) {
+            clearSecret();
             try {
-                const data = (await call('getinfo')).data, list = panel.querySelector('dl');
-                if (!data || typeof data !== 'object' || !('instance_name' in data)) {
-                    throw new Error('魔方未返回实例信息，暂显示已保存的数据');
-                }
-                list.replaceChildren();
-                status.textContent = '';
-                for (const key of Object.keys(keys)) {
-                    const label = document.createElement('dt'), value = document.createElement('dd');
-                    label.textContent = keys[key]; value.textContent = key === 'password' && data[key] ? '••••••••' : (data[key] || '—');
-                    if (key === 'password' && data[key]) {
-                        const show = document.createElement('button'); show.type = 'button'; show.textContent = '显示';
-                        show.onclick = function () { value.firstChild.textContent = data[key]; show.remove(); };
-                        value.appendChild(show);
-                    }
-                    list.append(label, value);
-                }
+                const data = (await call('getinfo')).data;
+                if (!data || !('instance_name' in data)) throw new Error('暂时无法读取实时信息。');
+                const fields = {'#info-name':'instance_name', '#info-ip':'ip_address', '#info-port':'ssh_port',
+                    '#info-username':'username', '#info-traffic':'traffic_text'};
+                for (const [selector, key] of Object.entries(fields)) get(selector).textContent = data[key] || '—';
+                secret = typeof data.password === 'string' ? data.password : '';
+                password.textContent = secret ? '********' : '—';
+                show.disabled = copy.disabled = !secret;
+                if (notify) notice('信息已同步。', true);
                 return true;
-            } catch (e) { status.textContent = message(e.message, '请求失败，请刷新后重试。'); }
-        }
-        panel.querySelector('[data-refresh]').onclick = load;
-        form.onsubmit = async function (e) {
-            e.preventDefault();
-            const btn = form.querySelector('button'); btn.disabled = true;
-            try {
-                const result = await call('modifypass', new FormData(form));
-                if (await load()) status.textContent = message(result.msg, '密码修改请求已受理。');
+            } catch (e) {
+                notice(message(e.message, '读取失败，暂显示魔方已保存的信息。'), false);
+                return false;
             }
-            catch (e) { status.textContent = message(e.message, '请求失败，请刷新后重试。'); } finally { form.reset(); btn.disabled = false; }
+        }
+        get('[data-refresh]').onclick = () => load(true);
+        show.onclick = () => { shown = !shown; password.textContent = shown ? secret : '********'; };
+        copy.onclick = async () => {
+            try {
+                if (navigator.clipboard) await navigator.clipboard.writeText(secret);
+                else {
+                    const field = document.createElement('textarea');
+                    field.value = secret;
+                    panel.appendChild(field);
+                    try { field.select(); if (!document.execCommand('copy')) throw new Error('复制失败'); }
+                    finally { field.remove(); }
+                }
+                notice('密码已复制。', true);
+            } catch (_) { notice('无法自动复制，请先显示密码再手动复制。', false); }
         };
-        load();
+        form.onsubmit = async e => {
+            e.preventDefault();
+            const button = form.querySelector('[type=submit]');
+            button.disabled = true;
+            try {
+                const response = await call('modifypass', new FormData(form));
+                await load(false);
+                notice(message(response.msg, '密码重置请求已受理。'), true);
+            } catch (e) { notice(message(e.message, '密码重置未确认。'), false); }
+            finally { form.reset(); button.disabled = false; }
+        };
+        load(false);
     }
-    // 魔方可能把片段的脚本移到别处执行，不能依赖 currentScript 的位置。
     document.querySelectorAll('[data-ocv-view="info"]:not([data-ocv-mounted])').forEach(mount);
 }());
 </script>

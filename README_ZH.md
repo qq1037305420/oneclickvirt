@@ -22,7 +22,7 @@
 
 [English Docs](README.md) | [中文文档](README_ZH.md)
 
-魔方财务对接：[`oneclickvirt.php`](oneclickvirt.php) · [安装与 Token 配置](integrations/mofang/README.md)。
+魔方财务对接：[魔方模块](integrations/mofang/oneclickvirt/) · [安装与账号配置](integrations/mofang/README.md)。
 
 ## 详细说明
 

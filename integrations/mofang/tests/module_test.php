@@ -86,7 +86,7 @@ namespace think {
 
 namespace {
     use GuzzleHttp\Client;
-    require dirname(__DIR__, 3) . '/oneclickvirt.php';
+    require dirname(__DIR__) . '/oneclickvirt/oneclickvirt.php';
 
     function cmf_encrypt($s) { return 'test-cipher:' . base64_encode($s); }
     function cmf_decrypt($s) { return base64_decode(substr($s, strlen('test-cipher:'))); }
@@ -248,6 +248,9 @@ namespace {
     $missing = oneclickvirt_getinfo($params);
     check($missing['status'] === 'error' && strpos($missing['msg'], '尚未关联') !== false,
         'old orders without a provision record must explain why live data is unavailable');
+    check(oneclickvirt_ClientAreaOutput($dual, 'nat_acl')['template'] === 'templates/nat.html'
+        && oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl')['template'] === 'templates/ipv6.html',
+        'legacy NAT and IPv6 templates must remain separate');
     $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'udp'];
     $before = count(Client::$requests);
     check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,
