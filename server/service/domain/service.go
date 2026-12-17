@@ -394,6 +394,22 @@ func (s *Service) GetUserDomains(userID uint) ([]domainModel.Domain, error) {
 
 // CreateDomain 用户创建域名绑定
 func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainModel.Domain, error) {
+	return s.createDomain(userID, 0, "", req)
+}
+
+// CreateProvisionDomain is called only after the billing service authorizes the provision.
+func (s *Service) CreateProvisionDomain(instanceID, providerID uint, scope, name, protocol string, port int) (*domainModel.Domain, error) {
+	if provisionDomainInvalid(instanceID, providerID, scope) {
+		return nil, fmt.Errorf("无效的开通实例")
+	}
+	return s.createDomain(0, providerID, scope, &CreateDomainRequest{InstanceID: instanceID, DomainName: name, Protocol: protocol, InternalPort: port})
+}
+
+func provisionDomainInvalid(instanceID, providerID uint, scope string) bool {
+	return instanceID == 0 || providerID == 0 || scope == ""
+}
+
+func (s *Service) createDomain(userID, boundProviderID uint, scope string, req *CreateDomainRequest) (*domainModel.Domain, error) {
 	if req == nil {
 		return nil, fmt.Errorf("创建参数不能为空")
 	}
@@ -413,7 +429,7 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 		return nil, fmt.Errorf("域名长度不能超过253个字符")
 	}
 	// 验证IP格式
-	if net.ParseIP(req.InternalIP) == nil {
+	if boundProviderID == 0 && net.ParseIP(req.InternalIP) == nil {
 		return nil, fmt.Errorf("内部IP格式无效")
 	}
 	// 验证端口范围
@@ -423,6 +439,9 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 	// 验证实例归属
 	var instance providerModel.Instance
 	if err := global.APP_DB.Where("id = ? AND user_id = ?", req.InstanceID, userID).First(&instance).Error; err != nil {
+		return nil, fmt.Errorf("实例不存在或无权限")
+	}
+	if boundProviderID != 0 && instance.ProviderID != boundProviderID {
 		return nil, fmt.Errorf("实例不存在或无权限")
 	}
 	// 检查节点是否开启了域名绑定
@@ -435,6 +454,14 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 	}
 	if !provider.EnableDomainBinding {
 		return nil, fmt.Errorf("该节点未启用域名绑定功能")
+	}
+	if boundProviderID != 0 {
+		for _, raw := range []string{instance.PrivateIP, instance.IPv6Address, instance.PublicIPv6, instance.PublicIP} {
+			if ip := addressIP(raw); ip != nil && validateInstanceTarget(instance, provider, ip.String()) == nil {
+				req.InternalIP = ip.String()
+				break
+			}
+		}
 	}
 	if err := validateInstanceTarget(instance, provider, req.InternalIP); err != nil {
 		return nil, err
@@ -450,7 +477,11 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 	if !domainMatchesAllowedSuffix(req.DomainName, domainConfig.AllowedSuffixes) {
 		return nil, fmt.Errorf("不允许绑定此后缀的域名")
 	}
-	if err := verifyDomainOwnership(context.Background(), userID, req.DomainName, net.DefaultResolver.LookupTXT); err != nil {
+	challenge, err := domainVerificationForScope(userID, scope, req.DomainName)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyDomainChallenge(context.Background(), challenge, net.DefaultResolver.LookupTXT); err != nil {
 		return nil, err
 	}
 	unlockProvider := lockDomainProxyProviders(provider.ID)
@@ -470,10 +501,17 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 		HasCert:        req.SSLCertContent != "" && req.SSLKeyContent != "",
 		Status:         "active",
 	}
+	if boundProviderID != 0 {
+		domain.Status = "pending"
+	}
 	if err := global.APP_DB.Transaction(func(tx *gorm.DB) error {
 		// 检查配额
 		var count int64
-		if err := tx.Model(&domainModel.Domain{}).Where("user_id = ? AND provider_id = ?", userID, provider.ID).Count(&count).Error; err != nil {
+		quota := tx.Model(&domainModel.Domain{}).Where("user_id = ? AND provider_id = ?", userID, provider.ID)
+		if boundProviderID != 0 {
+			quota = quota.Where("instance_id = ?", req.InstanceID)
+		}
+		if err := quota.Count(&count).Error; err != nil {
 			return fmt.Errorf("查询域名配额失败: %w", err)
 		}
 		if int(count) >= domainConfig.MaxDomainsPerUser {
@@ -509,9 +547,24 @@ func (s *Service) CreateDomain(userID uint, req *CreateDomainRequest) (*domainMo
 
 // DeleteDomain 用户删除域名绑定
 func (s *Service) DeleteDomain(userID, domainID uint) error {
+	return s.deleteDomain(userID, domainID, 0, 0)
+}
+
+func (s *Service) DeleteProvisionDomain(instanceID, providerID, domainID uint) error {
+	if instanceID == 0 || providerID == 0 {
+		return fmt.Errorf("无效的开通实例")
+	}
+	return s.deleteDomain(0, domainID, instanceID, providerID)
+}
+
+func (s *Service) deleteDomain(userID, domainID, instanceID, providerID uint) error {
 	// Fetch domain first for agent cleanup
 	var domain domainModel.Domain
-	if err := global.APP_DB.Where("id = ? AND user_id = ?", domainID, userID).First(&domain).Error; err != nil {
+	query := global.APP_DB.Where("id = ? AND user_id = ?", domainID, userID)
+	if instanceID != 0 {
+		query = query.Where("instance_id = ? AND provider_id = ?", instanceID, providerID)
+	}
+	if err := query.First(&domain).Error; err != nil {
 		return fmt.Errorf("域名绑定不存在或无权限")
 	}
 	unlockProvider := lockDomainProxyProviders(domain.ProviderID)
@@ -519,7 +572,7 @@ func (s *Service) DeleteDomain(userID, domainID uint) error {
 	if err := reloadLockedDomain(&domain); err != nil {
 		return err
 	}
-	if domain.UserID != userID {
+	if domain.UserID != userID || (instanceID != 0 && (domain.InstanceID != instanceID || domain.ProviderID != providerID)) {
 		return fmt.Errorf("域名绑定不存在或无权限")
 	}
 

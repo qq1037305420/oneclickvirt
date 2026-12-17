@@ -109,3 +109,26 @@ func TestDomainTXTVerificationIsBoundToUserAndDomain(t *testing.T) {
 		t.Fatal("accepted other user's TXT")
 	}
 }
+
+func TestProvisionDomainProofIsIsolatedPerProvision(t *testing.T) {
+	old := global.GetAppConfig()
+	defer global.SetAppConfig(old)
+	config := old
+	config.JWT.SigningKey = "test-provision-domain-key"
+	global.SetAppConfig(config)
+	first, err := (&Service{}).GetProvisionDomainVerification("first", "App.Example.Test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := (&Service{}).GetProvisionDomainVerification("second", "app.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := domainVerification(0, "app.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Name != second.Name || first.Value == second.Value || first.Value == legacy.Value {
+		t.Fatal("proof is not isolated")
+	}
+}

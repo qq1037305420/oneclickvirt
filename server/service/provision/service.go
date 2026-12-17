@@ -72,6 +72,8 @@ type Instance struct {
 	PublicIP       string     `json:"publicIP"`
 	PrivateIP      string     `json:"privateIP"`
 	PublicIPv6     string     `json:"publicIPv6"`
+	IPv6Address    string     `json:"ipv6Address"`
+	NetworkType    string     `json:"networkType"`
 	SSHHost        string     `json:"sshHost"`
 	SSHPort        int        `json:"sshPort"`
 	Username       string     `json:"username"`
@@ -371,7 +373,7 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 		}
 		out.Status, out.InstanceID = "succeeded", work.InstanceID
 		var vm providerModel.Instance
-		err := db.Select("id", "name", "status", "provider_id", "public_ip", "private_ip", "public_ipv6",
+		err := db.Select("id", "name", "status", "provider_id", "public_ip", "private_ip", "public_ipv6", "ipv6_address", "network_type",
 			"ssh_host", "ssh_port", "username", "is_manual_expiry", "expires_at").
 			Where("id = ? AND provider_id = ?", *work.InstanceID, row.ProviderID).Take(&vm).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -381,9 +383,12 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 		} else if err != nil {
 			return Result{}, err
 		}
-		out.Instance = &Instance{vm.ID, vm.Name, vm.Status, vm.ProviderID,
-			vm.PublicIP, vm.PrivateIP, vm.PublicIPv6, vm.SSHHost, vm.SSHPort,
-			vm.Username, vm.IsManualExpiry, vm.ExpiresAt}
+		out.Instance = &Instance{
+			ID: vm.ID, Name: vm.Name, Status: vm.Status, ProviderID: vm.ProviderID,
+			PublicIP: vm.PublicIP, PrivateIP: vm.PrivateIP, PublicIPv6: vm.PublicIPv6,
+			IPv6Address: vm.IPv6Address, NetworkType: vm.NetworkType, SSHHost: vm.SSHHost,
+			SSHPort: vm.SSHPort, Username: vm.Username, IsManualExpiry: vm.IsManualExpiry, ExpiresAt: vm.ExpiresAt,
+		}
 	case "failed":
 		out.Status, out.Error = "failed", &Failure{"PROVISION_FAILED", "Provisioning failed. Review the task in the admin panel before retrying."}
 	case "cancelled":

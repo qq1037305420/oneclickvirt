@@ -21,8 +21,8 @@ function oneclickvirt_ConfigOptions()
             'dedicated_ipv4' => '独立 IPv4', 'dedicated_ipv4_ipv6' => '独立 IPv4+IPv6',
             'ipv6_only' => '仅 IPv6', 'no_port_mapping' => '无端口映射',
         ]],
-        'nat_limit' => ['端口规则上限（保留槽位）', '5'],
-        'udp_enabled' => ['UDP 转发（保留槽位）', 'false', ['false' => '禁用', 'true' => '启用']],
+        'nat_limit' => ['端口规则上限', '5'],
+        'udp_enabled' => ['UDP 转发', 'false', ['false' => '禁用', 'true' => '启用']],
         'traffic' => ['每周期流量 (GiB)，0 为不限', '100'],
     ];
     $options = [];
@@ -246,9 +246,12 @@ function oneclickvirt_FiveMinuteCron()
     do {
         $rows = Db::name('host')->alias('a')->join('servers c', 'a.serverid = c.id')
             ->field('a.id hostid, a.serverid, a.notes, c.ip_address server_ip, c.port, c.secure, c.hash server_hash')
-            ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active'])
+            ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active', 'Suspended'])
             ->where('a.id', '>', $cursor)
-            ->where(function ($q) { $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null'); })
+            ->where(function ($q) {
+                $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null')
+                    ->whereOr('a.password', '')->whereOr('a.username', '')->whereOr('a.port', 0);
+            })
             ->order('a.id', 'asc')->limit(50)->select()->toArray();
         foreach ($rows as $row) {
             $cursor = (int) $row['hostid'];
@@ -301,8 +304,15 @@ function oneclickvirt_Renew($params) { return oneclickvirt_reply(true, '计费�
 
 // Standard Magic Finance server-module callback; the requested guest password
 // comes as a second argument, not from the server's Hash or Password fields.
-function oneclickvirt_CrackPassword($params, $new_pass)
+function oneclickvirt_CrackPassword($params, $new_pass = null)
 {
+    if ($new_pass === null) {
+        try {
+            $new_pass = 'A7!' . bin2hex(random_bytes(12));
+        } catch (\Exception $e) {
+            return oneclickvirt_reply(false, '无法生成新密码。');
+        }
+    }
     if (!is_string($new_pass) || !preg_match('/^[A-Za-z0-9!@#%^*_.+=?~\x2d]{8,64}$/D', $new_pass)) {
         return oneclickvirt_reply(false, '密码须为 8–64 位，可用英数字及 !@#%^*_.+=?~-。');
     }
@@ -458,32 +468,169 @@ function oneclickvirt_Vnc($params)
 }
 
 function oneclickvirt_AdminButton($params) { return ['Sync' => '同步状态']; }
-function oneclickvirt_ClientArea($params) { return ['info' => ['name' => '实例信息']]; }
+function oneclickvirt_Reinstall($params)
+{
+    $image = $params['reinstall_os'] ?? '';
+    if (!is_string($image) || !preg_match('~^[a-zA-Z0-9][a-zA-Z0-9._:/@+\x2d]{0,254}$~D', $image)) {
+        return oneclickvirt_reply(false, '操作系统参数错误。');
+    }
+    $result = oneclickvirt_orderRequest($params, 'POST', '/reinstall', ['json' => ['image' => $image]]);
+    if (!oneclickvirt_ok($result)) {
+        return oneclickvirt_reply(false, $result['msg'] ?? '重装未确认。');
+    }
+    return oneclickvirt_reply(true, '重装任务 #' . (int) ($result['data']['taskId'] ?? 0) . ' 已提交，完成后请同步状态。');
+}
+
+function oneclickvirt_CreateTicket($params) { return oneclickvirt_Sync($params); }
+
+function oneclickvirt_AllowFunction()
+{
+    return ['client' => ['natlist', 'natadd', 'natdel', 'ipv6list', 'ipv6add', 'ipv6del',
+        'proxylist', 'proxyverification', 'proxyadd', 'proxydel', 'getinfo', 'modifypass'], 'admin' => []];
+}
+
+function oneclickvirt_orderRequest($params, $method, $suffix, $options = [])
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return ['code' => 409, 'msg' => '此订单的实例未就绪。'];
+    }
+    return oneclickvirt_request($params, $method, '/api/v1/provisions/' . $res['data']['provisionId'] . $suffix, $options);
+}
+
+function oneclickvirt_clientResult($res, $default)
+{
+    if (!oneclickvirt_ok($res)) {
+        return oneclickvirt_reply(false, $res['msg'] ?? $default);
+    }
+    return oneclickvirt_reply(true, $default) + ['data' => $res['data'] ?? []];
+}
+
+function oneclickvirt_natlist($params)
+{
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/ports'), '端口规则已读取。');
+}
+
+function oneclickvirt_natadd($params, $ipv6 = false)
+{
+    if ((int) input('post.portCount', 1) !== 1) {
+        return oneclickvirt_reply(false, '请逐个添加端口。');
+    }
+    $protocol = input('post.protocol', 'tcp');
+    $udp = (string) ($params['configoptions']['udp_enabled'] ?? 'false') === 'true';
+    $port = filter_var(input('post.guestPort'), FILTER_VALIDATE_INT, ['options' => ['min_range'=>1,'max_range'=>65535]]);
+    if (!$port || !in_array($protocol, $udp ? ['tcp','udp','both'] : ['tcp'], true)) {
+        return oneclickvirt_reply(false, '端口或协议无效，或产品未开通 UDP 转发。');
+    }
+    $description = trim((string) input('post.description', ''));
+    $description = function_exists('mb_substr') ? mb_substr($description, 0, 100, 'UTF-8') : $description;
+    $res = oneclickvirt_orderRequest($params, 'POST', '/ports', ['json' => [
+        'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => (bool) $ipv6,
+        'manualPortLimit' => max(0, (int) ($params['configoptions']['nat_limit'] ?? 5)), 'udpEnabled' => $udp,
+    ]]);
+    return oneclickvirt_clientResult($res, '端口映射任务已提交。');
+}
+
+function oneclickvirt_natdel($params)
+{
+    $id = (int) input('post.portId', input('post.id', 0));
+    if ($id < 1) { return oneclickvirt_reply(false, '规则 ID 无效。'); }
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。');
+}
+function oneclickvirt_ipv6list($params) { return oneclickvirt_natlist($params); }
+function oneclickvirt_ipv6add($params) { return oneclickvirt_natadd($params, true); }
+function oneclickvirt_ipv6del($params) { return oneclickvirt_natdel($params); }
+
+function oneclickvirt_proxylist($params)
+{
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains'), '域名绑定已读取。');
+}
+function oneclickvirt_proxyverification($params)
+{
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'GET', '/domains/verification',
+        ['query' => ['domainName' => (string) input('post.domainName', '')]]), '请添加对应的 DNS TXT 记录。');
+}
+function oneclickvirt_proxyadd($params)
+{
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'POST', '/domains', ['json' => [
+        'domainName' => (string) input('post.domainName', ''), 'internalPort' => (int) input('post.internalPort', 0),
+        'protocol' => (string) input('post.protocol', 'http'),
+    ]]), '反向代理已创建。');
+}
+function oneclickvirt_proxydel($params)
+{
+    $id = (int) input('post.domainId', input('post.id', 0));
+    if ($id < 1) { return oneclickvirt_reply(false, '域名规则 ID 无效。'); }
+    return oneclickvirt_clientResult(oneclickvirt_orderRequest($params, 'DELETE', '/domains/' . $id), '反向代理已删除。');
+}
+
+function oneclickvirt_modifypass($params)
+{
+    if (($params['domainstatus'] ?? '') !== 'Active') {
+        return oneclickvirt_reply(false, '产品未激活。');
+    }
+    $password = input('post.password', '');
+    if (!is_string($password) || $password !== input('post.password2', '')) {
+        return oneclickvirt_reply(false, '两次输入的密码不一致。');
+    }
+    return oneclickvirt_CrackPassword($params, $password);
+}
+
+function oneclickvirt_getinfo($params)
+{
+    $res = oneclickvirt_provision($params);
+    if (!oneclickvirt_live($res)) {
+        return oneclickvirt_reply(false, '实例未就绪。');
+    }
+    $vm = $res['data']['instance'];
+    $base = '/api/v1/provisions/' . $res['data']['provisionId'];
+    $traffic = oneclickvirt_request($params, 'GET', $base . '/traffic')['data'] ?? [];
+    $used = $traffic['usedMB'] ?? null;
+    $limit = $traffic['limitMB'] ?? null;
+    $trafficText = $used === null ? '暂无流量计量数据' : sprintf('已用 %.2f GiB', $used / 1024);
+    if ($limit !== null) {
+        $trafficText .= $limit == 0 ? ' / 不限' : sprintf(' / %.2f GiB，剩余 %.2f GiB', $limit / 1024, ($traffic['remainingMB'] ?? 0) / 1024);
+    }
+    $password = '';
+    if (($params['domainstatus'] ?? '') === 'Active') {
+        $access = oneclickvirt_request($params, 'GET', $base . '/access');
+        if (oneclickvirt_ok($access)) { $password = (string) ($access['data']['password'] ?? ''); }
+    }
+    return oneclickvirt_reply(true, '实例信息已读取。') + ['data' => [
+        'instance_name' => (string) ($vm['name'] ?? ''), 'status_text' => (string) ($vm['status'] ?? ''),
+        'ip_address' => (string) (($vm['publicIP'] ?? '') ?: ($vm['privateIP'] ?? '')),
+        'public_ipv6' => (string) ($vm['publicIPv6'] ?? ''), 'ipv6_address' => (string) ($vm['ipv6Address'] ?? ''),
+        'network_type' => (string) ($vm['networkType'] ?? ''), 'ssh_port' => (int) ($vm['sshPort'] ?? 0),
+        'username' => (string) ($vm['username'] ?? ''), 'password' => $password, 'traffic_text' => $trafficText,
+    ]];
+}
+
+function oneclickvirt_ClientArea($params)
+{
+    $network = $params['configoptions']['network_type'] ?? 'nat_ipv4';
+    $pages = ['info' => ['name' => '实例信息']];
+    if ($network !== 'no_port_mapping') { $pages['nat_acl'] = ['name' => 'NAT 转发']; }
+    if (strpos($network, 'ipv6') !== false) { $pages['ipv6_acl'] = ['name' => 'IPv6']; }
+    // Like the original module, reverse-proxy callbacks are available but
+    // there is no default customer tab (node capability/configuration varies).
+    return $pages;
+}
 
 function oneclickvirt_ClientAreaOutput($params, $key)
 {
-    if ($key !== 'info') {
-        return '';
+    $vars = ['service_id' => (int) ($params['hostid'] ?? 0)];
+    if ($key === 'info') {
+        return ['template' => 'templates/info.html', 'vars' => $vars];
     }
-    $status = oneclickvirt_Status($params);
-    $statusText = $status['data']['des'] ?? $status['msg'] ?? '未知';
-    $trafficText = '暂无流量数据';
-    $res = oneclickvirt_provision($params);
-    if (oneclickvirt_live($res)) {
-        $traffic = oneclickvirt_request($params, 'GET', '/api/v1/provisions/' . $res['data']['provisionId'] . '/traffic');
-        $data = $traffic['data'] ?? [];
-        if (oneclickvirt_ok($traffic) && isset($data['usedMB'])) {
-            $trafficText = sprintf('已用 %.2f GiB', $data['usedMB'] / 1024);
-            if (($data['limitMB'] ?? 0) > 0) {
-                $trafficText .= sprintf(' / %.2f GiB', $data['limitMB'] / 1024);
-            } else {
-                $trafficText .= ' / 不限';
-            }
-        } elseif (oneclickvirt_ok($traffic) && empty($data['meteringEnabled'])) {
-            $trafficText = '节点未开启流量统计';
-        }
+    if ($key === 'proxy_acl') {
+        return ['template' => 'templates/proxy.html', 'vars' => $vars];
     }
-    return ['template' => 'templates/info.html', 'vars' => [
-        'status_text' => htmlspecialchars($statusText, ENT_QUOTES, 'UTF-8'), 'traffic_text' => $trafficText,
-    ]];
+    if ($key === 'nat_acl' || $key === 'ipv6_acl') {
+        $limit = (int) ($params['configoptions']['nat_limit'] ?? 5);
+        $udp = (string) ($params['configoptions']['udp_enabled'] ?? 'false') === 'true';
+        $vars += ['mapping_prefix' => $key === 'ipv6_acl' ? 'ipv6' : 'nat', 'nat_limit_text' => $limit > 0 ? (string) $limit : '不限',
+            'udp_enabled' => $udp ? '1' : '0'];
+        return ['template' => 'templates/ports.html', 'vars' => $vars];
+    }
+    return '';
 }

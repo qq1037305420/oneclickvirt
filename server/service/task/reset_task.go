@@ -641,6 +641,9 @@ func (s *TaskService) resetTask_CreateNewInstance(ctx context.Context, task *adm
 		if err != nil {
 			return err
 		}
+		if err := transferBillingReinstall(tx, lockedTask.TaskData, resetCtx.Provider.ID, resetCtx.OldInstanceID, newInstance.ID); err != nil {
+			return err
+		}
 		if err := tx.Model(&lockedTask).Updates(map[string]interface{}{"instance_id": newInstance.ID, "task_data": string(encoded)}).Error; err != nil {
 			return err
 		}

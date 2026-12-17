@@ -38,6 +38,10 @@ func writeError(c *gin.Context, err error) {
 		status, code, msg = http.StatusConflict, "TRAFFIC_LOCKED", err.Error()
 	case errors.Is(err, service.ErrPasswordResetBusy):
 		status, code, msg = http.StatusConflict, "PASSWORD_RESET_BUSY", err.Error()
+	case errors.Is(err, service.ErrPortQuota):
+		status, code, msg = http.StatusConflict, "PORT_QUOTA", err.Error()
+	case errors.Is(err, service.ErrPortOperation):
+		status, code, msg = http.StatusConflict, "PORT_OPERATION", err.Error()
 	case errors.Is(err, service.ErrInstanceNotReady):
 		status, code, msg = http.StatusConflict, "INSTANCE_NOT_READY", err.Error()
 	case errors.Is(err, service.ErrMeteringDisabled):

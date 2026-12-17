@@ -136,6 +136,30 @@ func (s *PortMappingService) GetPortMappingList(req admin.PortMappingListRequest
 // 支持单个端口和端口段批量创建
 // 返回端口ID和任务数据（由调用者创建和启动任务）
 func (s *PortMappingService) CreatePortMappingWithTask(req admin.CreatePortMappingRequest) (uint, *admin.CreatePortMappingTaskRequest, error) {
+	return s.createPortMappingWithTask(req, nil)
+}
+
+// CreateBillingPortMappingWithTask checks the same provider lock as port
+// allocation to make the product quota correct across controller replicas.
+func (s *PortMappingService) CreateBillingPortMappingWithTask(req admin.CreatePortMappingRequest, limit int) (uint, *admin.CreatePortMappingTaskRequest, error) {
+	return s.createPortMappingWithTask(req, &limit)
+}
+
+var ErrBillingPortQuota = errors.New("billing product port quota exceeded")
+
+func billingPortCount(ports []provider.Port) int {
+	total := 0
+	for _, p := range ports {
+		n := p.PortCount
+		if n < 1 && p.HostPortEnd > p.HostPort {
+			n = p.HostPortEnd - p.HostPort + 1
+		}
+		total += max(n, 1)
+	}
+	return total
+}
+
+func (s *PortMappingService) createPortMappingWithTask(req admin.CreatePortMappingRequest, billingLimit *int) (uint, *admin.CreatePortMappingTaskRequest, error) {
 	if err := taskgate.EnsureAccepting(); err != nil {
 		return 0, nil, err
 	}
@@ -353,6 +377,18 @@ func (s *PortMappingService) CreatePortMappingWithTask(req admin.CreatePortMappi
 			return fmt.Errorf("锁定Provider失败: %w", err)
 		}
 
+		if billingLimit != nil && *billingLimit > 0 {
+			var manual []provider.Port
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("instance_id = ? AND provider_id = ? AND is_automatic = ? AND port_type IN ? AND status <> ?",
+					req.InstanceID, providerInfo.ID, false, []string{"manual", "batch"}, "failed").
+				Select("host_port", "host_port_end", "port_count").Find(&manual).Error; err != nil {
+				return err
+			}
+			if billingPortCount(manual)+portCount > *billingLimit {
+				return ErrBillingPortQuota
+			}
+		}
 		var occupiedRecords []provider.Port
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("host_port <= ?", hostPort+portCount-1)
 		if mappingType == "controller" {
@@ -375,6 +411,9 @@ func (s *PortMappingService) CreatePortMappingWithTask(req admin.CreatePortMappi
 		}
 		return tx.Create(&port).Error
 	}); err != nil {
+		if errors.Is(err, ErrBillingPortQuota) {
+			return 0, nil, err
+		}
 		global.APP_LOG.Error("创建端口映射数据库记录失败", zap.Error(err))
 		return 0, nil, fmt.Errorf("创建端口映射失败: %v", err)
 	}

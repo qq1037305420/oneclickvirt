@@ -1,0 +1,54 @@
+<section data-ocv-id="{$service_id}" data-ocv-api="{$MODULE_CUSTOM_API}">
+    <form>
+        <label>域名 <input name="domainName" required></label>
+        <label>实例端口 <input name="internalPort" type="number" min="1" max="65535" required></label>
+        <label>协议 <select name="protocol"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
+        <button type="button" data-proof>查看 DNS 验证记录</button><button type="submit">绑定</button>
+    </form>
+    <p role="status"></p><ul></ul>
+</section>
+<script>
+(function (panel) {
+    const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
+    async function call(func, fields) {
+        const url = new URL(panel.dataset.ocvApi, location.href);
+        if (url.origin !== location.origin || !url.pathname.includes('/provision/custom')) throw new Error('模块地址无效');
+        const body = new URLSearchParams(fields || {});
+        body.set('id', panel.dataset.ocvId); body.set('func', func);
+        const r = await fetch(url,{method:'POST',body,credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'error'});
+        const data = await r.json();
+        if (!r.ok || !['success',200].includes(data.status)) throw new Error(data.msg || '操作失败');
+        return data;
+    }
+    async function load() {
+        try {
+            const list = panel.querySelector('ul');
+            const data = (await call('proxylist')).data || [];
+            list.replaceChildren();
+            for (const rule of data) {
+                const item = document.createElement('li'), button = document.createElement('button');
+                item.textContent = rule.domainName + ' / ' + rule.protocol + ':' + rule.internalPort + ' / ' + rule.status + ' ';
+                button.type = 'button'; button.textContent = '删除';
+                button.onclick = async function () {
+                    if (!window.confirm('删除这条域名绑定？')) return;
+                    try { status.textContent = (await call('proxydel',{domainId:rule.id})).msg; await load(); }
+                    catch (e) { status.textContent = e.message; }
+                };
+                item.append(button); list.append(item);
+            }
+        } catch (e) { status.textContent = e.message; }
+    }
+    panel.querySelector('[data-proof]').onclick = async function () {
+        try {
+            const data = (await call('proxyverification',new FormData(form))).data;
+            status.textContent = data.name + ' TXT ' + data.value;
+        } catch (e) { status.textContent = e.message; }
+    };
+    form.onsubmit = async function (e) {
+        e.preventDefault();
+        try { status.textContent = (await call('proxyadd',new FormData(form))).msg; await load(); }
+        catch (e) { status.textContent = e.message; }
+    };
+    load();
+}(document.currentScript.previousElementSibling));
+</script>

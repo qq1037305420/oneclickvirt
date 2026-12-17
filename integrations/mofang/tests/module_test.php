@@ -88,6 +88,8 @@ namespace {
     function cmf_encrypt($s) { return 'test-cipher:' . base64_encode($s); }
     function cmf_decrypt($s) { return base64_decode(substr($s, strlen('test-cipher:'))); }
 
+    function input($key, $default = null) { return $GLOBALS['test_fields'][$key] ?? $default; }
+
     function check($condition, $msg) {
         if (!$condition) { throw new RuntimeException($msg); }
     }
@@ -219,5 +221,44 @@ namespace {
     Client::$responses = [$live];
     check(oneclickvirt_CrackPassword($params, $new)['status'] === 'error' &&
         count(Client::$requests) === $before + 1, 'must not reset when the local instance mapping differs');
+
+    check(in_array('natadd', oneclickvirt_AllowFunction()['client'], true)
+        && in_array('modifypass', oneclickvirt_AllowFunction()['client'], true), 'standard client callbacks missing');
+    $dual = $params;
+    $dual['configoptions'] += ['network_type'=>'nat_ipv4_ipv6','nat_limit'=>3,'udp_enabled'=>'true'];
+    check(isset(oneclickvirt_ClientArea($dual)['ipv6_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
+        'IPv6 tab or opt-in proxy behavior changed');
+    $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'udp'];
+    $before = count(Client::$requests);
+    check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,
+        'UDP disabled but request went to controller');
+    Client::$responses = [$live, ['code'=>200,'data'=>['portId'=>8,'taskId'=>77]]];
+    check(oneclickvirt_ipv6add($dual)['status'] === 'success', 'IPv6 add unexpectedly failed');
+    $request = end(Client::$requests);
+    check($request[1] === '/api/v1/provisions/billing-item/ports'
+        && $request[2]['json']['manualPortLimit'] === 3 && $request[2]['json']['ipv6Enabled'] === true
+        && $request[2]['json']['udpEnabled'] === true, 'port family or product policy missing');
+    $GLOBALS['test_fields'] = ['post.portId'=>8];
+    Client::$responses = [$live, ['code'=>200,'data'=>['taskId'=>79]]];
+    check(oneclickvirt_natdel($params)['status'] === 'success' && end(Client::$requests)[1] === '/api/v1/provisions/billing-item/ports/8',
+        'wrong owned port deletion route');
+    $GLOBALS['test_fields'] = ['post.domainName'=>'vm.example.test','post.internalPort'=>8080,'post.internalIP'=>'192.0.2.91'];
+    Client::$responses = [$live, ['code'=>200,'data'=>['id'=>2]]];
+    check(oneclickvirt_proxyadd($params)['status'] === 'success' &&
+        !isset(end(Client::$requests)[2]['json']['internalIP']), 'proxy may not accept an arbitrary target');
+    Client::$responses = [$live, ['code'=>200,'data'=>['taskId'=>9,'status'=>'queued']]];
+    check(oneclickvirt_Reinstall($params + ['reinstall_os'=>'debian:12'])['status'] === 'success' &&
+        end(Client::$requests)[1] === '/api/v1/provisions/billing-item/reinstall', 'reinstall bypassed provision');
+    Client::$responses = [$live, ['code'=>200,'data'=>['usedMB'=>1024,'limitMB'=>2048,'remainingMB'=>1024]]];
+    $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Suspended']);
+    check($info['status'] === 'success' && $info['data']['password'] === '' && Client::$responses === [],
+        'suspended orders must not fetch the guest password');
+    $GLOBALS['test_fields'] = ['post.password'=>'NewPass!9','post.password2'=>'OtherPass!9'];
+    check(oneclickvirt_modifypass($params + ['domainstatus'=>'Active'])['status'] === 'error', 'accepted mismatched passwords');
+    foreach (glob(dirname(__DIR__) . '/oneclickvirt/templates/*.html') as $template) {
+        $html = file_get_contents($template);
+        check(strpos($html, 'location.search') === false && strpos($html, 'password=') === false &&
+            strpos($html, 'Authorization') === false, 'a customer template must not read or construct credential URLs');
+    }
     echo "Mofang module tests passed\n";
 }

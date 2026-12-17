@@ -118,6 +118,17 @@ type DomainVerification struct {
 }
 
 func domainVerification(userID uint, name string) (DomainVerification, error) {
+	return domainVerificationForScope(userID, "", name)
+}
+
+func (s *Service) GetProvisionDomainVerification(scope, name string) (DomainVerification, error) {
+	if scope == "" {
+		return DomainVerification{}, fmt.Errorf("无效的开通实例")
+	}
+	return domainVerificationForScope(0, scope, name)
+}
+
+func domainVerificationForScope(userID uint, scope, name string) (DomainVerification, error) {
 	name = normalizeDomainName(name)
 	if !domainRegex.MatchString(name) || len(name) > 253 {
 		return DomainVerification{}, fmt.Errorf("域名格式无效")
@@ -127,7 +138,11 @@ func domainVerification(userID uint, name string) (DomainVerification, error) {
 		return DomainVerification{}, fmt.Errorf("系统密钥未配置，请联系管理员")
 	}
 	mac := hmac.New(sha256.New, []byte(key))
-	fmt.Fprintf(mac, "oneclickvirt-domain:%d:%s", userID, name)
+	if scope == "" {
+		fmt.Fprintf(mac, "oneclickvirt-domain:%d:%s", userID, name)
+	} else {
+		fmt.Fprintf(mac, "oneclickvirt-provision-domain:%s:%s", scope, name)
+	}
 	return DomainVerification{Name: "_oneclickvirt." + name, Value: "oneclickvirt=" + hex.EncodeToString(mac.Sum(nil)), Type: "TXT"}, nil
 }
 
@@ -140,6 +155,10 @@ func verifyDomainOwnership(ctx context.Context, userID uint, name string, lookup
 	if err != nil {
 		return err
 	}
+	return verifyDomainChallenge(ctx, challenge, lookup)
+}
+
+func verifyDomainChallenge(ctx context.Context, challenge DomainVerification, lookup func(context.Context, string) ([]string, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	values, err := lookup(ctx, challenge.Name)

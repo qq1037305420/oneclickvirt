@@ -45,7 +45,7 @@ func fixture(t *testing.T) (*Service, Input, Actor, *atomic.Int32) {
 	// names that SQLite (unlike PostgreSQL/MySQL) makes database-global.
 	if err := db.Exec(`CREATE TABLE instances (
 		id integer primary key, provider_id integer, name text, status text,
-		public_ip text, private_ip text, public_ipv6 text, ssh_host text,
+		public_ip text, private_ip text, public_ipv6 text, ipv6_address text, network_type text, ssh_host text,
 		ssh_port integer, username text, password text, is_manual_expiry boolean,
 		expires_at datetime, deleted_at datetime, updated_at datetime,
 		max_traffic integer DEFAULT 0, desired_state text, traffic_stopped boolean DEFAULT false,

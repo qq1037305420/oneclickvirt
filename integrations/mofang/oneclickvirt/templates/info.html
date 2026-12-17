@@ -1,7 +1,50 @@
-<div class="panel panel-default">
-    <div class="panel-heading">OneClickVirt 实例</div>
-    <div class="panel-body">
-        <p>状态：{$status_text}</p>
-        <p>本周期流量：{$traffic_text}</p>
-    </div>
-</div>
+<section data-ocv-id="{$service_id}" data-ocv-api="{$MODULE_CUSTOM_API}">
+    <dl></dl><p role="status"></p>
+    <button type="button" data-refresh>刷新信息</button>
+    <form>
+        <label>新密码 <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="64" required></label>
+        <label>确认密码 <input name="password2" type="password" autocomplete="new-password" minlength="8" maxlength="64" required></label>
+        <button type="submit">重置实例密码</button>
+    </form>
+</section>
+<script>
+(function (panel) {
+    const form = panel.querySelector('form'), status = panel.querySelector('[role=status]');
+    const keys = {instance_name:'实例',status_text:'状态',ip_address:'IPv4',public_ipv6:'公网 IPv6',ipv6_address:'实例 IPv6',network_type:'网络类型',ssh_port:'SSH 端口',
+                  username:'实例用户',password:'实例密码',traffic_text:'本周期流量'};
+    async function call(op, fields) {
+        const url = new URL(panel.dataset.ocvApi, location.href);
+        if (url.origin !== location.origin || !url.pathname.includes('/provision/custom')) throw new Error('模块地址无效');
+        const body = new URLSearchParams(fields || {});
+        body.set('id', panel.dataset.ocvId); body.set('func', op);
+        const r = await fetch(url, {method:'POST',body,credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store'});
+        const data = await r.json();
+        if (!r.ok || !['success',200].includes(data.status)) throw new Error(data.msg || '操作失败');
+        return data;
+    }
+    async function load() {
+        try {
+            const data = (await call('getinfo')).data || {}, list = panel.querySelector('dl');
+            list.replaceChildren();
+            for (const key of Object.keys(keys)) {
+                const label = document.createElement('dt'), value = document.createElement('dd');
+                label.textContent = keys[key]; value.textContent = key === 'password' && data[key] ? '••••••••' : (data[key] || '—');
+                if (key === 'password' && data[key]) {
+                    const show = document.createElement('button'); show.type = 'button'; show.textContent = '显示';
+                    show.onclick = function () { value.firstChild.textContent = data[key]; show.remove(); };
+                    value.appendChild(show);
+                }
+                list.append(label, value);
+            }
+        } catch (e) { status.textContent = e.message; }
+    }
+    panel.querySelector('[data-refresh]').onclick = load;
+    form.onsubmit = async function (e) {
+        e.preventDefault();
+        const btn = form.querySelector('button'); btn.disabled = true;
+        try { status.textContent = (await call('modifypass', new FormData(form))).msg; await load(); }
+        catch (e) { status.textContent = e.message; } finally { form.reset(); btn.disabled = false; }
+    };
+    load();
+}(document.currentScript.previousElementSibling));
+</script>
