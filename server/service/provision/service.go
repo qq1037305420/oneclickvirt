@@ -247,6 +247,7 @@ func (s *Service) Submit(ctx context.Context, actor Actor, input Input, idempote
 		}
 		return Result{}, false, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
+	prepared.Task.ProvisionID = proposed.ID
 	prepared.Task.ProvisionTrafficLimitMB = in.TrafficLimitMB
 	if *in.BillingManaged {
 		expiry := time.Now().UTC().AddDate(10, 0, 0)
@@ -382,12 +383,16 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 			return Result{}, err
 		}
 	}
-	out := Result{ProvisionID: row.ID, ExternalRef: row.ExternalRef, TaskID: row.TaskID, CreatedAt: row.CreatedAt}
+	out := Result{ProvisionID: row.ID, ExternalRef: row.ExternalRef, TaskID: row.TaskID, CreatedAt: row.CreatedAt, InstanceID: row.InstanceID, CompletedAt: row.CompletedAt}
 	var work adminModel.Task
 	err := db.Select("id", "status", "progress", "instance_id", "completed_at").
 		Where("id = ? AND provider_id = ? AND task_type = ?", row.TaskID, row.ProviderID, "create").Take(&work).Error
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
+		if row.CompletedAt != nil && row.InstanceID != nil && *row.InstanceID > 0 {
+			out.Status, out.Progress = "succeeded", 100
+			return renderInstance(db, row.ProviderID, out)
+		}
 		out.Status = "unknown"
 		out.Error = &Failure{"TASK_UNAVAILABLE", "Provision task needs operator reconciliation; do not submit a replacement automatically."}
 		return out, nil
@@ -395,35 +400,23 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 		return Result{}, err
 	}
 	out.Progress, out.CompletedAt = work.Progress, work.CompletedAt
+	if out.InstanceID == nil && work.InstanceID != nil && *work.InstanceID > 0 {
+		// Older workers only wrote this link onto the task.
+		out.InstanceID = work.InstanceID
+	}
 	switch work.Status {
 	case "pending":
 		out.Status = "queued"
 	case "processing", "running", "cancelling":
 		out.Status = "running"
 	case "completed":
-		if work.InstanceID == nil || *work.InstanceID == 0 {
+		if out.InstanceID == nil || *out.InstanceID == 0 {
 			out.Status = "unknown"
 			out.Error = &Failure{"RESULT_UNAVAILABLE", "Completed task is missing its instance ID; inspect it before retrying."}
 			return out, nil
 		}
-		out.Status, out.InstanceID = "succeeded", work.InstanceID
-		var vm providerModel.Instance
-		err := db.Select("id", "name", "status", "provider_id", "public_ip", "private_ip", "public_ipv6", "ipv6_address", "network_type",
-			"ssh_host", "ssh_port", "username", "is_manual_expiry", "expires_at").
-			Where("id = ? AND provider_id = ?", *work.InstanceID, row.ProviderID).Take(&vm).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// The original provisioning succeeded. A later deletion is
-			// not a failed order and must not submit a replacement.
-			return out, nil
-		} else if err != nil {
-			return Result{}, err
-		}
-		out.Instance = &Instance{
-			ID: vm.ID, Name: vm.Name, Status: vm.Status, ProviderID: vm.ProviderID,
-			PublicIP: vm.PublicIP, PrivateIP: vm.PrivateIP, PublicIPv6: vm.PublicIPv6,
-			IPv6Address: vm.IPv6Address, NetworkType: vm.NetworkType, SSHHost: vm.SSHHost,
-			SSHPort: vm.SSHPort, Username: vm.Username, IsManualExpiry: vm.IsManualExpiry, ExpiresAt: vm.ExpiresAt,
-		}
+		out.Status = "succeeded"
+		return renderInstance(db, row.ProviderID, out)
 	case "failed":
 		out.Status, out.Error = "failed", &Failure{"PROVISION_FAILED", "Provisioning failed. Review the task in the admin panel before retrying."}
 	case "cancelled":
@@ -432,6 +425,27 @@ func (s *Service) render(db *gorm.DB, actor Actor, row provisionModel.Request) (
 		out.Status, out.Error = "failed", &Failure{"PROVISION_TIMEOUT", "Provisioning timed out. Reconcile the task before retrying."}
 	default:
 		out.Status, out.Error = "unknown", &Failure{"STATUS_UNAVAILABLE", "Provision task has an unrecognized status."}
+	}
+	return out, nil
+}
+
+func renderInstance(db *gorm.DB, providerID uint, out Result) (Result, error) {
+	var vm providerModel.Instance
+	err := db.Select("id", "name", "status", "provider_id", "public_ip", "private_ip", "public_ipv6", "ipv6_address", "network_type",
+		"ssh_host", "ssh_port", "username", "is_manual_expiry", "expires_at").
+		Where("id = ? AND provider_id = ?", *out.InstanceID, providerID).Take(&vm).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// The original provisioning succeeded. A later deletion is
+		// not a failed order and must not submit a replacement.
+		return out, nil
+	} else if err != nil {
+		return Result{}, err
+	}
+	out.Instance = &Instance{
+		ID: vm.ID, Name: vm.Name, Status: vm.Status, ProviderID: vm.ProviderID,
+		PublicIP: vm.PublicIP, PrivateIP: vm.PrivateIP, PublicIPv6: vm.PublicIPv6,
+		IPv6Address: vm.IPv6Address, NetworkType: vm.NetworkType, SSHHost: vm.SSHHost,
+		SSHPort: vm.SSHPort, Username: vm.Username, IsManualExpiry: vm.IsManualExpiry, ExpiresAt: vm.ExpiresAt,
 	}
 	return out, nil
 }

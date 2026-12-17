@@ -206,9 +206,41 @@ function oneclickvirt_provision($params)
     if ($ref === null) {
         return ['code' => 400, 'msg' => '缺少魔方服务器或订单 ID。'];
     }
-    return oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-external-ref', [
+    $result = oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-external-ref', [
         'query' => ['externalRef' => $ref],
     ]);
+    oneclickvirt_rememberPendingInstance($params, $ref, $result);
+    return $result;
+}
+
+function oneclickvirt_rememberPendingInstance($params, $ref, $result)
+{
+    $data = $result['data'] ?? [];
+    $id = (int) ($data['instanceId'] ?? 0);
+    $state = $data['status'] ?? '';
+    $usable = in_array($state, ['queued', 'running', 'succeeded'], true)
+        || ($state === 'unknown' && ($data['error']['code'] ?? '') === 'TASK_UNAVAILABLE');
+    if ($id < 1 || !oneclickvirt_ok($result) || !$usable || ($data['externalRef'] ?? '') !== $ref) {
+        return;
+    }
+    $host = (int) ($params['hostid'] ?? 0);
+    $server = oneclickvirt_serverId($params);
+    if ($host < 1 || $server < 1) {
+        return;
+    }
+    $row = Db::name('host')->where('id', $host)->where('serverid', $server)
+        ->where('domainstatus', 'Pending')->field('dcimid')->find();
+    if (!$row || (int) ($row['dcimid'] ?? 0) !== 0) {
+        return;
+    }
+    $query = Db::name('host')->where('id', $host)->where('serverid', $server)->where('domainstatus', 'Pending');
+    // Compare-and-set: never change a binding already established by another poll.
+    if (($row['dcimid'] ?? null) === null) {
+        $query->whereNull('dcimid');
+    } else {
+        $query->where('dcimid', 0);
+    }
+    $query->update(['dcimid' => $id]); // No status, credentials or connection-field writes.
 }
 
 // dcimid is the OneClickVirt instance primary key saved after initial sync.
@@ -224,7 +256,8 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false)
     $row = Db::name('host')->where('id', $host)->where('serverid', $server)
         ->field('dcimid,domainstatus')->find();
     $id = (int) ($row['dcimid'] ?? 0);
-    if ($id < 1) {
+    if ($id < 1 || ($row['domainstatus'] ?? '') === 'Pending') {
+        // An early dcimid says the row exists, not that provisioning succeeded.
         return null;
     }
     $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
@@ -304,6 +337,7 @@ function oneclickvirt_CreateAccount($params)
     if (!oneclickvirt_ok($res)) {
         return oneclickvirt_reply(false, oneclickvirt_message($res, '开通请求未确认，请用同一订单重试。'));
     }
+    oneclickvirt_rememberPendingInstance($params, $ref, $res);
     $status = $res['data']['status'] ?? '';
     $accepted = in_array($status, ['queued', 'running', 'succeeded'], true);
     return oneclickvirt_reply($accepted, $accepted ? '开通请求已受理，完成后会同步实例。'
@@ -371,7 +405,9 @@ function oneclickvirt_noteTerminalFailure($row, $res)
     $host = Db::name('host')->where('id', (int) $row['hostid'])
         ->where('serverid', (int) $row['serverid'])
         ->where('domainstatus', 'in', ['Pending', 'Active'])
-        ->where(function ($q) { $q->where('dcimid', 0)->whereOr('dcimid', 'null'); });
+        ->where(function ($q) {
+            $q->where('domainstatus', 'Pending')->whereOr('dcimid', 0)->whereOr('dcimid', 'null');
+        });
     // Compare the original note as well, so concurrent cron runs cannot
     // append the same failure twice or overwrite an operator's new note.
     if ($prior === null) {
@@ -392,7 +428,7 @@ function oneclickvirt_FiveMinuteCron()
             ->where('c.type', 'oneclickvirt')->where('a.domainstatus', 'in', ['Pending', 'Active', 'Suspended'])
             ->where('a.id', '>', $cursor)
             ->where(function ($q) {
-                $q->where('a.dcimid', 0)->whereOr('a.dcimid', 'null')
+                $q->where('a.domainstatus', 'Pending')->whereOr('a.dcimid', 0)->whereOr('a.dcimid', 'null')
                     ->whereOr('a.password', '')->whereOr('a.username', '')->whereOr('a.port', 0);
             })
             ->order('a.id', 'asc')->limit(50)->select()->toArray();

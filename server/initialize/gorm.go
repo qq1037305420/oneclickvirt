@@ -201,6 +201,9 @@ func RegisterTables(db *gorm.DB) {
 	}
 	ensureAuditLogTextCharset(db)
 	backfillInstanceDesiredStates(db)
+	if err := provisionModel.BackfillCompletedInstances(db); err != nil {
+		global.APP_LOG.Warn("backfill Provision instances failed", zap.Error(err))
+	}
 	global.APP_LOG.Info("数据库表注册成功")
 
 	// AutoMigrate完成后再确认重复数据（表已存在才安全执行）

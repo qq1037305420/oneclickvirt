@@ -117,16 +117,23 @@ idempotent replay receives HTTP **200** with the current status. Both use body
 
 | Status | Billing behavior |
 | --- | --- |
-| `queued`, `running` | Keep waiting. Do not submit a second request. Respect `Retry-After` (3 seconds) for immediate polling; cron may check less often. |
+| `queued`, `running` | When `data.instanceId` first appears, save it to `dcimid` without activating the order. Keep waiting and do not submit a second request. Respect `Retry-After` (3 seconds) for immediate polling; cron may check less often. |
 | `succeeded` | Save `data.instanceId` to `dcimid` first. Use `data.instance` for IP addresses, SSH host/port, username and expiry. Later operations should use the numeric ID. |
 | `failed`, `cancelled` | Mark the host pending/manual review and add one order note for the terminal task. See `data.error.code` and the admin task ID. A deliberate replacement needs a new reference and key after reconciliation. |
 | `unknown`, HTTP 404, network error | Do not mark the host failed or create a replacement automatically. Inspect the original submission; retry an ambiguous POST only with the original reference, key and body. |
 
-A successful operation remains successful if its instance is deleted later;
-in that case the ID remains, but the live `instance` object is absent. The
-normal old-task cleanup does not prune tasks linked to these billing
-records. Administrative deletion of a node or its data can still make
-reconciliation unavailable; it never releases the idempotency key.
+The worker saves the instance ID in the Provision record when it creates the
+database row, then records success in the same transaction as task completion.
+A queued response can still have a null `instanceId`. An assigned ID does not
+mean the instance is ready; live details are not returned before success.
+
+Deleting the task after success does not hide the instance or change the
+order result. Deleting the instance itself leaves the successful ID but no
+live `instance` object. After upgrade, completed legacy tasks that still
+exist are backfilled into their orders. Missing legacy tasks cannot be used
+to reconstruct an association. Normal old-task cleanup still preserves
+linked tasks. Deleting a node or its data can still make reconciliation
+unavailable and does not release the idempotency key.
 
 ## Instance traffic
 

@@ -11,6 +11,7 @@ import (
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
 	providerModel "oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
 	"oneclickvirt/service/resources"
 	"oneclickvirt/utils"
 
@@ -50,7 +51,7 @@ func (s *TaskService) CompleteTask(taskID uint, success bool, errorMessage strin
 		rowsAffected, wasCancelled, currentStatus = 0, deadlineExceeded, ""
 		var currentTask adminModel.Task
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "status", "cancel_reason").First(&currentTask, taskID).Error; err != nil {
+			Select("id", "status", "cancel_reason", "task_type", "task_data", "provider_id", "instance_id").First(&currentTask, taskID).Error; err != nil {
 			return err
 		}
 		currentStatus = currentTask.Status
@@ -82,7 +83,17 @@ func (s *TaskService) CompleteTask(taskID uint, success bool, errorMessage strin
 		result := tx.Model(&adminModel.Task{}).
 			Where("id = ? AND status = ?", taskID, currentStatus).Updates(updates)
 		rowsAffected = result.RowsAffected
-		return result.Error
+		if result.Error != nil || rowsAffected != 1 || !success || wasCancelled || currentTask.TaskType != "create" {
+			return result.Error
+		}
+		var in adminModel.CreateInstanceTaskRequest
+		if json.Unmarshal([]byte(currentTask.TaskData), &in) != nil || in.ProvisionID == "" {
+			return nil
+		}
+		if currentTask.InstanceID == nil || currentTask.ProviderID == nil {
+			return errors.New("completed Provision task has no instance or provider")
+		}
+		return provisionModel.MarkCompleted(tx, in.ProvisionID, taskID, *currentTask.ProviderID, *currentTask.InstanceID, now)
 	})
 
 	if err != nil {

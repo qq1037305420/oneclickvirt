@@ -119,8 +119,8 @@ func TestSubmitIsAtomicAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload adminModel.CreateInstanceTaskRequest
-	if err := json.Unmarshal([]byte(work.TaskData), &payload); err != nil || payload.ProvisionExpiresAt == nil {
-		t.Fatalf("billing manual expiry was not recorded: %v", err)
+	if err := json.Unmarshal([]byte(work.TaskData), &payload); err != nil || payload.ProvisionExpiresAt == nil || payload.ProvisionID != id {
+		t.Fatalf("billing identity or manual expiry was not recorded: %v", err)
 	}
 	altered := in
 	altered.CPU++
@@ -217,8 +217,8 @@ func TestStatusReturnsOnlyFinalRedactedResult(t *testing.T) {
 				got.Instance.Name != vm.Name || got.Instance.SSHPort != 2222 || !got.Instance.IsManualExpiry {
 				t.Fatalf("missing synchronized instance data: %#v", got)
 			}
-		} else if got.InstanceID != nil || got.Instance != nil {
-			t.Fatal("published instance before a successful task")
+		} else if got.InstanceID == nil || *got.InstanceID != vm.ID || got.Instance != nil {
+			t.Fatal("early ID should be visible without publishing live instance details")
 		}
 		raw, _ := json.Marshal(got)
 		if strings.Contains(string(raw), "never-return") {
@@ -238,6 +238,64 @@ func TestStatusReturnsOnlyFinalRedactedResult(t *testing.T) {
 	got, err = s.Get(ctx, actor, req.ProvisionID)
 	if err != nil || got.Status != "unknown" || got.Error == nil || got.Error.Code != "TASK_UNAVAILABLE" {
 		t.Fatalf("missing task must not become a failed or new order: %#v, %v", got, err)
+	}
+}
+
+func TestProvisionInstanceSurvivesTaskDeletion(t *testing.T) {
+	ctx := context.Background()
+	s, input, actor, _ := fixture(t)
+	admitted, _, err := s.Submit(ctx, actor, input, "")
+	if err != nil || admitted.InstanceID != nil {
+		t.Fatalf("initial response: %#v, %v", admitted, err)
+	}
+	const vmID = uint(42)
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("INSERT INTO instances (id, provider_id, name, status, password) VALUES (?, ?, 'vm', 'creating', 'secret')", vmID, input.ProviderID).Error; err != nil {
+			return err
+		}
+		return provisionModel.BindInstance(tx, admitted.ProvisionID, admitted.TaskID, input.ProviderID, vmID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provisionModel.BindInstance(s.db, admitted.ProvisionID, admitted.TaskID, input.ProviderID, 99); err == nil {
+		t.Fatal("an existing instance binding was replaced")
+	}
+	pending, err := s.ByExternalRef(ctx, actor, input.ExternalRef)
+	if err != nil || pending.Status != "queued" || pending.InstanceID == nil || *pending.InstanceID != vmID || pending.Instance != nil {
+		t.Fatalf("expected early ID without live details: %#v, %v", pending, err)
+	}
+	if _, err := s.readyInstance(ctx, actor, admitted.ProvisionID); !errors.Is(err, ErrInstanceNotReady) {
+		t.Fatalf("early ID permitted an instance operation: %v", err)
+	}
+	if err := s.db.Unscoped().Delete(&adminModel.Task{}, admitted.TaskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	unfinished, _, err := s.Submit(ctx, actor, input, "")
+	if err != nil || unfinished.Status != "unknown" || unfinished.InstanceID == nil || *unfinished.InstanceID != vmID ||
+		unfinished.Instance != nil || unfinished.Error == nil || unfinished.Error.Code != "TASK_UNAVAILABLE" {
+		t.Fatalf("missing unfinished task falsely marked ready or lost its ID: %#v, %v", unfinished, err)
+	}
+	// Simulate the atomic completion snapshot before deletion using the same helper
+	// that the worker calls; worker-level tests cover the atomic transition itself.
+	if err := s.db.Exec("UPDATE instances SET status = 'running' WHERE id = ?", vmID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := provisionModel.MarkCompleted(s.db, admitted.ProvisionID, admitted.TaskID, input.ProviderID, vmID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	done, created, err := s.Submit(ctx, actor, input, "")
+	if err != nil || created || done.Status != "succeeded" || done.Instance == nil || done.Instance.ID != vmID {
+		t.Fatalf("missing task lost successful order or re-enqueued it: %#v, %v", done, err)
+	}
+	if _, err := s.Get(ctx, Actor{OperatorID: actor.OperatorID + 1}, admitted.ProvisionID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("new durable lookup escaped operator scope: %v", err)
+	}
+	if err := s.db.Unscoped().Delete(&providerModel.Instance{ID: vmID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	done, err = s.Get(ctx, actor, admitted.ProvisionID)
+	if err != nil || done.Status != "succeeded" || done.InstanceID == nil || *done.InstanceID != vmID || done.Instance != nil {
+		t.Fatalf("instance deletion invalidated durable original result: %#v, %v", done, err)
 	}
 }
 

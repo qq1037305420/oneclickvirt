@@ -10,6 +10,7 @@ import (
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
 	providerModel "oneclickvirt/model/provider"
+	provisionModel "oneclickvirt/model/provision"
 	systemModel "oneclickvirt/model/system"
 	"oneclickvirt/service/database"
 	"oneclickvirt/service/resources"
@@ -209,6 +210,12 @@ func (s *Service) prepareInstanceCreation(ctx context.Context, task *adminModel.
 			"instance_id": instance.ID,
 		}).Error; err != nil {
 			return fmt.Errorf("更新任务状态失败: %v", err)
+		}
+
+		if taskReq.ProvisionID != "" {
+			if err := provisionModel.BindInstance(tx, taskReq.ProvisionID, task.ID, provider.ID, instance.ID); err != nil {
+				return err
+			}
 		}
 
 		// 分配Provider资源（使用悲观锁）

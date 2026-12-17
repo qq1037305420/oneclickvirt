@@ -42,12 +42,14 @@ func (s *TaskService) QueueBillingReinstall(ctx context.Context, db *gorm.DB, no
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		var count int64
-		if err := tx.Model(&adminModel.Task{}).Where("id = ? AND provider_id = ? AND task_type = 'create' AND instance_id = ?", creationTask, node, instanceID).Count(&count).Error; err != nil {
-			return err
-		}
-		if count != 1 || (vm.Status != "running" && vm.Status != "stopped") {
+		if input.CreationTask != creationTask || (vm.Status != "running" && vm.Status != "stopped") {
 			return ErrBillingReinstallBusy
+		}
+		if _, err := billingReinstallOrder(tx, input, node, instanceID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrBillingReinstallBusy
+			}
+			return err
 		}
 		payload := map[string]any{}
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
@@ -71,8 +73,37 @@ type billingReinstallData struct {
 	Image        string `json:"resetImage"`
 }
 
-// Transfer the existing order's creation result and the native replacement in
-// one transaction. A rollback leaves the original correlation intact.
+// billingReinstallOrder verifies that the order is already completed and owns the
+// current instance. Use the original task only for pre-migration orders.
+func billingReinstallOrder(tx *gorm.DB, in billingReinstallData, node, currentID uint) (provisionModel.Request, error) {
+	var order provisionModel.Request
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND provider_id = ? AND task_id = ?", in.ProvisionID, node, in.CreationTask).Take(&order).Error
+	if err != nil {
+		return order, err
+	}
+	if order.CompletedAt != nil {
+		if order.InstanceID == nil || *order.InstanceID != currentID {
+			return order, gorm.ErrRecordNotFound
+		}
+		return order, nil
+	}
+	var legacy adminModel.Task
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("completed_at", "updated_at").
+		Where("id = ? AND task_type = ? AND status = ? AND provider_id = ? AND instance_id = ?",
+			order.TaskID, "create", "completed", node, currentID).Take(&legacy).Error; err != nil {
+		return order, err
+	}
+	order.CompletedAt = legacy.CompletedAt
+	if order.CompletedAt == nil {
+		order.CompletedAt = &legacy.UpdatedAt
+	}
+	return order, nil
+}
+
+// Transfer the order's durable result and the native replacement together.
+// If its historical task has been deleted, the order remains authoritative.
 func transferBillingReinstall(tx *gorm.DB, raw string, node, oldID, newID uint) error {
 	var in billingReinstallData
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
@@ -81,13 +112,17 @@ func transferBillingReinstall(tx *gorm.DB, raw string, node, oldID, newID uint) 
 	if in.ProvisionID == "" {
 		return nil
 	}
-	order := tx.Model(&provisionModel.Request{}).Select("task_id").Where("id = ? AND provider_id = ? AND task_id = ?", in.ProvisionID, node, in.CreationTask)
-	res := tx.Model(&adminModel.Task{}).Where("id IN (?) AND task_type = 'create' AND status = 'completed' AND provider_id = ? AND instance_id = ?", order, node, oldID).Update("instance_id", newID)
-	if res.Error != nil {
-		return res.Error
+	order, err := billingReinstallOrder(tx, in, node, oldID)
+	if err != nil {
+		return err
 	}
-	if res.RowsAffected != 1 {
-		return errors.New("billing provision no longer references this instance")
+	if err := tx.Model(&provisionModel.Request{}).
+		Where("id = ? AND provider_id = ? AND task_id = ?", order.ID, node, order.TaskID).
+		Updates(map[string]any{"instance_id": newID, "completed_at": order.CompletedAt}).Error; err != nil {
+		return err
 	}
-	return nil
+	return tx.Model(&adminModel.Task{}).
+		Where("id = ? AND task_type = ? AND status = ? AND provider_id = ? AND instance_id = ?",
+			order.TaskID, "create", "completed", node, oldID).
+		Update("instance_id", newID).Error
 }

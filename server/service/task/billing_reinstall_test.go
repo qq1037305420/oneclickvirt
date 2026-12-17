@@ -58,4 +58,15 @@ func TestTransferBillingReinstallCorrelatesReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertID(11)
+	if err := db.Unscoped().Delete(&initial).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return transferBillingReinstall(tx, data, node, 11, 12)
+	}); err != nil {
+		t.Fatal("validated replacement must not depend on original task:", err)
+	}
+	if err := db.Take(&order, "id = ?", order.ID).Error; err != nil || order.InstanceID == nil || *order.InstanceID != 12 || order.CompletedAt == nil {
+		t.Fatalf("durable association did not follow replacement: %#v, %v", order, err)
+	}
 }

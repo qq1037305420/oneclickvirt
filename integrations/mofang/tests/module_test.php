@@ -65,7 +65,7 @@ namespace think {
                 public function update($fields) {
                     $id = $this->filters['id'];
                     $row = $this->find();
-                    if (!$row || (isset($fields['notes']) && !empty($row['dcimid']))) {
+                    if (!$row || (isset($fields['notes']) && !empty($row['dcimid']) && $row['domainstatus'] !== 'Pending')) {
                         return 0;
                     }
                     Db::$hostRows[$id] = array_replace($row, $fields);
@@ -278,6 +278,39 @@ namespace {
         'suspended orders must not fetch the guest password');
     $GLOBALS['test_fields'] = ['post.password'=>'NewPass!9','post.password2'=>'OtherPass!9'];
     check(oneclickvirt_modifypass($params + ['domainstatus'=>'Active'])['status'] === 'error', 'accepted mismatched passwords');
+    $pendingData = ['code'=>200, 'data'=>['status'=>'running','taskId'=>99,'externalRef'=>'mofang:3:841','instanceId'=>42]];
+    \think\Db::$hostRows[841] = ['serverid'=>3,'dcimid'=>0,'domainstatus'=>'Pending','password'=>'','port'=>0];
+    Client::$responses = [$pendingData];
+    $status = oneclickvirt_Status($params);
+    $savedOrder = \think\Db::$hostRows[841];
+    check($status['data']['des'] === '正在开通' && $savedOrder['dcimid'] === 42 &&
+        $savedOrder['domainstatus'] === 'Pending' && $savedOrder['password'] === '' && $savedOrder['port'] === 0,
+        'early instance ID must not activate the order or populate connection fields');
+    $before = count(Client::$requests);
+    Client::$responses = [$pendingData];
+    oneclickvirt_Status($params);
+    check(count(Client::$requests) === $before + 1 && strpos(end(Client::$requests)[1], '/provisions/') !== false,
+        'early dcimid must still display provisioning progress until activation');
+    $changed = $pendingData;
+    $changed['data']['instanceId'] = 88;
+    Client::$responses = [$changed];
+    oneclickvirt_Status($params);
+    check(\think\Db::$hostRows[841]['dcimid'] === 42, 'early polling overwrote an existing binding');
+    oneclickvirt_noteTerminalFailure($params + ['notes'=>null], ['code'=>200, 'data'=>['status'=>'failed','taskId'=>99]]);
+    check(strpos(\think\Db::$hostRows[841]['notes'] ?? '', '开通失败') !== false
+        && \think\Db::$hostRows[841]['domainstatus'] === 'Pending',
+        'a failed task must still be noted even after early dcimid binding');
+    $completed = $live;
+    $completed['data']['externalRef'] = 'mofang:3:841';
+    Client::$responses = [$completed, ['code'=>200,'data'=>['password'=>'fixture-final-password']]];
+    check(oneclickvirt_Sync($params)['status'] === 'success' &&
+        \think\Db::$hostRows[841]['domainstatus'] === 'Active',
+        'successful order must still activate after early binding');
+    \think\Db::$hostRows[841] = ['serverid'=>3,'dcimid'=>null,'domainstatus'=>'Pending'];
+    $pendingData['data']['externalRef'] = 'mofang:3:999';
+    Client::$responses = [$pendingData];
+    oneclickvirt_Status($params);
+    check(\think\Db::$hostRows[841]['dcimid'] === null, 'a different order populated dcimid');
     foreach (glob(dirname(__DIR__) . '/oneclickvirt/templates/*.html') as $template) {
         $html = file_get_contents($template);
         check(strpos($html, 'location.search') === false && strpos($html, 'password=') === false &&

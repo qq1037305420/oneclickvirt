@@ -9,6 +9,7 @@ import (
 
 	"oneclickvirt/global"
 	adminModel "oneclickvirt/model/admin"
+	provisionModel "oneclickvirt/model/provision"
 	"oneclickvirt/service/database"
 	"oneclickvirt/utils"
 
@@ -75,6 +76,42 @@ func TestCompleteTaskCannotResurrectCancelledTask(t *testing.T) {
 	}
 	if saved.CancelReason != "用户取消" {
 		t.Fatalf("cancel reason changed to %q", saved.CancelReason)
+	}
+}
+
+func TestCompleteProvisionTaskCommitsOrderSnapshot(t *testing.T) {
+	db := setupCancellationTestDB(t)
+	service := newCancellationTaskService()
+	t.Cleanup(func() { service.wg.Wait() })
+	if err := db.AutoMigrate(&provisionModel.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	node, instance := uint(7), uint(42)
+	task := &adminModel.Task{ID: 51, TaskType: "create", Status: mainTaskStatusRunning, TaskData: `{"provisionId":"order-51"}`, ProviderID: &node, InstanceID: &instance}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	order := provisionModel.Request{ID: "order-51", TaskID: task.ID, ProviderID: node}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.CompleteTask(task.ID, true, "", nil); err == nil {
+		t.Fatal("success published even though the order had no instance binding")
+	}
+	if err := db.Take(task, task.ID).Error; err != nil || task.Status != mainTaskStatusRunning {
+		t.Fatalf("failed snapshot did not roll back task success: %#v, %v", task, err)
+	}
+	if err := provisionModel.BindInstance(db, order.ID, task.ID, node, instance); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.CompleteTask(task.ID, true, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Unscoped().Delete(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Take(&order, "id = ?", order.ID).Error; err != nil || order.InstanceID == nil || *order.InstanceID != instance || order.CompletedAt == nil {
+		t.Fatalf("order success was not durable: %#v, %v", order, err)
 	}
 }
 
