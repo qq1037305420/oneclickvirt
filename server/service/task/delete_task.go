@@ -79,7 +79,11 @@ func (s *TaskService) executeDeleteInstanceTask(ctx context.Context, task *admin
 	// 更新进度 (20%)
 	s.updateTaskProgress(task.ID, 20, "step.syncTrafficData")
 
-	if err := trafficfinal.Collect(ctx, instance.ID); err != nil {
+	if err := trafficfinal.CollectForDeletion(ctx, instance.ID); err != nil {
+		return err
+	}
+
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 

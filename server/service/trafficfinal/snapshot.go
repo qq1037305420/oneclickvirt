@@ -4,6 +4,7 @@ package trafficfinal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"oneclickvirt/global"
 	monitoringModel "oneclickvirt/model/monitoring"
@@ -11,9 +12,22 @@ import (
 	"oneclickvirt/service/agent"
 	"oneclickvirt/service/pmacct"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 func Collect(ctx context.Context, instanceID uint) error {
+	return collect(ctx, instanceID, false)
+}
+
+// CollectForDeletion allows deletion when the Agent explicitly returns no
+// final counter. A deleted guest cannot provide that sample later; previously
+// saved samples stay intact. Other failures (including pmacct) still block.
+func CollectForDeletion(ctx context.Context, instanceID uint) error {
+	return collect(ctx, instanceID, true)
+}
+
+func collect(ctx context.Context, instanceID uint, allowMissingAgentCounter bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	db := global.APP_DB.WithContext(ctx)
@@ -31,7 +45,16 @@ func Collect(ctx context.Context, instanceID uint) error {
 			return err
 		}
 		if err := agent.NewSyncService(ctx, db).SyncInstanceTraffic(instanceID, config); err != nil {
-			return fmt.Errorf("最终 Agent 流量采集失败，已保留记录: %w", err)
+			if !allowMissingAgentCounter || !errors.Is(err, agent.ErrFinalTrafficCounterMissing) {
+				return fmt.Errorf("最终 Agent 流量采集失败，已保留记录: %w", err)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if global.APP_LOG != nil {
+				global.APP_LOG.Warn("删除前未取得最终 Agent 流量计数，保留已采集数据，继续删除",
+					zap.Uint("instanceId", instanceID), zap.Error(err))
+			}
 		}
 	}
 	return pmacct.NewServiceWithContext(ctx).CollectInstanceTraffic(instanceID)

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -26,6 +27,9 @@ import (
 // manual refreshes for the same node. The database claim below remains the
 // correctness guard; this additionally prevents duplicate Agent round trips.
 var providerTrafficSyncFlights singleflight.Group
+
+// ErrFinalTrafficCounterMissing means the Agent replied without all requested counters.
+var ErrFinalTrafficCounterMissing = errors.New("最终流量采集缺少监控计数，已保留监控记录")
 
 type trafficUserIDBackfill struct {
 	monitorID  uint
@@ -206,7 +210,7 @@ func (s *SyncService) syncProviderTrafficOnce(p *providerModel.Provider, config 
 		return fmt.Errorf("batch get info: %w", err)
 	}
 	if s.finalInstanceID != 0 && len(infoMap) != len(agentIDs) {
-		return fmt.Errorf("最终流量采集缺少监控计数，已保留监控记录")
+		return ErrFinalTrafficCounterMissing
 	}
 	if len(infoMap) == 0 {
 		return nil
