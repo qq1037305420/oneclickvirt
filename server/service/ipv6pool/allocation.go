@@ -105,6 +105,30 @@ func (s *Service) AllocateIPv6Address(providerID, instanceID uint) (string, erro
 }
 
 func (s *Service) AllocateIPv6AddressContext(ctx context.Context, providerID, instanceID uint) (string, error) {
+	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, false)
+}
+
+// AllocateNativeIPv6AddressContext never consumes a tunnel binding for a
+// device attached to a physical uplink.
+func (s *Service) AllocateNativeIPv6AddressContext(ctx context.Context, providerID, instanceID uint) (string, error) {
+	return s.allocateIPv6AddressContext(ctx, providerID, instanceID, true)
+}
+
+func nativeIPv6PoolOnly(db *gorm.DB) *gorm.DB {
+	return db.Where("tunnel_id IS NULL AND source <> ?", SourceTunnel)
+}
+
+func NativeIPv6Available(db *gorm.DB, providerID, instanceID uint) (bool, error) {
+	var count int64
+	err := nativeIPv6PoolOnly(db.Model(&providerModel.ProviderIPv6Pool{})).
+		Where("provider_id = ? AND deleted_at IS NULL AND is_reserved = ?", providerID, false).
+		Where("(instance_id = ? AND is_allocated = ?) OR (pending_retire = ? AND ((is_range = ? AND range_next <> '') OR (is_range = ? AND is_allocated = ?)))",
+			instanceID, true, false, true, false, false).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (s *Service) allocateIPv6AddressContext(ctx context.Context, providerID, instanceID uint, nativeOnly bool) (string, error) {
 	db := s.database()
 	if db == nil {
 		return "", fmt.Errorf("数据库连接不可用")
@@ -141,6 +165,9 @@ func (s *Service) AllocateIPv6AddressContext(ctx context.Context, providerID, in
 			existingResult := tx.Where("provider_id = ? AND instance_id = ? AND is_allocated = ? AND is_reserved = ? AND deleted_at IS NULL", providerID, instanceID, true, false).
 				Order("id ASC").First(&existing)
 			if existingResult.Error == nil {
+				if nativeOnly && (existing.TunnelID != nil || existing.Source == SourceTunnel) {
+					return fmt.Errorf("实例已有 IPv6 隧道绑定")
+				}
 				if err := validateNativePoolEntry(network, existing); err != nil {
 					return err
 				}
@@ -155,7 +182,11 @@ func (s *Service) AllocateIPv6AddressContext(ctx context.Context, providerID, in
 			// before a range cursor advances.
 			var entry providerModel.ProviderIPv6Pool
 			query := tx.Where("provider_id = ? AND is_allocated = ? AND is_reserved = ? AND is_range = ? AND pending_retire = ? AND deleted_at IS NULL", providerID, false, false, false, false).
-				Order("id ASC").First(&entry)
+				Order("id ASC")
+			if nativeOnly {
+				query = nativeIPv6PoolOnly(query)
+			}
+			query = query.First(&entry)
 			if query.Error == nil {
 				if err := validateNativePoolEntry(network, entry); err != nil {
 					return err
@@ -178,7 +209,11 @@ func (s *Service) AllocateIPv6AddressContext(ctx context.Context, providerID, in
 
 			var source providerModel.ProviderIPv6Pool
 			rangeResult := tx.Where("provider_id = ? AND is_range = ? AND is_reserved = ? AND pending_retire = ? AND range_next <> '' AND deleted_at IS NULL", providerID, true, false, false).
-				Order("id ASC").Clauses(clause.Locking{Strength: "UPDATE"}).First(&source)
+				Order("id ASC").Clauses(clause.Locking{Strength: "UPDATE"})
+			if nativeOnly {
+				rangeResult = nativeIPv6PoolOnly(rangeResult)
+			}
+			rangeResult = rangeResult.First(&source)
 			if errors.Is(rangeResult.Error, gorm.ErrRecordNotFound) {
 				exhausted = true
 				return nil

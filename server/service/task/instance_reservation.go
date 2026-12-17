@@ -17,7 +17,7 @@ func reserveInstanceOperationInTx(tx *gorm.DB, task *adminModel.Task) error {
 	if task.InstanceID == nil {
 		return nil
 	}
-	statuses := map[string]string{"start": "starting", "stop": "stopping", "restart": "restarting", "reset": "resetting", "rebuild": "rebuilding", "delete": "deleting", "reset-password": ""}
+	statuses := map[string]string{"start": "starting", "stop": "stopping", "restart": "restarting", "reset": "resetting", "rebuild": "rebuilding", "delete": "deleting", "reset-password": "", IndependentIPv6Task: ""}
 	next, applies := statuses[task.TaskType]
 	if !applies {
 		return nil
@@ -44,7 +44,7 @@ func reserveInstanceOperationInTx(tx *gorm.DB, task *adminModel.Task) error {
 		if instance.Status != "stopped" {
 			return fmt.Errorf("实例状态不允许启动")
 		}
-	case "stop", "restart", "reset-password":
+	case "stop", "restart", "reset-password", IndependentIPv6Task:
 		if instance.Status != "running" {
 			return fmt.Errorf("实例状态不允许此操作")
 		}

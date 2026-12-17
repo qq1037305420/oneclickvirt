@@ -418,6 +418,11 @@ func (s *TaskService) resetTask_Prepare(ctx context.Context, task *adminModel.Ta
 	if err != nil {
 		return err
 	}
+	// An IPv4-only create does not reattach an on-demand IPv6 routed NIC.
+	// Fail before deleting the guest, even if the attachment was uncertain.
+	if resetCtx.OldAllocatedIPv6 != "" && SupportsIndependentIPv6Network(resetCtx.Provider, resetCtx.Instance) {
+		return fmt.Errorf("实例已有独立 IPv6 绑定，当前不支持保留该绑定重装")
+	}
 	if utils.NetworkTypeHasIPv6(resetCtx.Instance.NetworkType) && !ipv6PoolService.SupportsStaticIPv6(resetCtx.Provider.Type) {
 		return fmt.Errorf("Provider类型 %s 当前不支持实例IPv6网络配置，无法安全重建", resetCtx.Provider.Type)
 	}

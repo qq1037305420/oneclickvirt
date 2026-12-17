@@ -137,6 +137,16 @@ namespace {
     check($req[1] === '/api/v1/provisions' && preg_match('/^[a-z0-9]{64}$/D', $req[2]['headers']['Idempotency-Key']), 'wrong admission route or key');
     check(!isset($req[2]['json']['externalRef']) && $req[2]['json']['name'] === 'test-841' && $req[2]['json']['trafficLimitMB'] === 102400, 'wrong quota/reference');
 
+    foreach (['nat_ipv4_ipv6'=>'nat_ipv4', 'dedicated_ipv4_ipv6'=>'dedicated_ipv4', 'ipv6_only'=>'ipv6_only'] as $productNetwork => $initialNetwork) {
+        \think\Db::$hostRows[843] = ['serverid'=>3,'domain'=>'new-v6-product','domainstatus'=>'Pending'];
+        $product = array_replace_recursive($params, ['hostid'=>843,'configoptions'=>['network_type'=>$productNetwork]]);
+        Client::$responses = [['code'=>404], ['code'=>200,'data'=>['status'=>'queued','taskId'=>17]]];
+        check(oneclickvirt_CreateAccount($product)['status'] === 'success'
+            && end(Client::$requests)[2]['json']['network_type'] === $initialNetwork,
+            'IPv4 products must not get IPv6 at creation; intentional IPv6-only orders still work');
+    }
+    unset(\think\Db::$hostRows[843]);
+
     Client::$responses = [['code' => 200, 'data' => ['status' => 'running', 'domain' => 'test-841']]];
     check(oneclickvirt_Status($params)['data']['des'] === '正在开通', 'pending counted as failed');
     $last = end(Client::$requests);
@@ -272,8 +282,16 @@ namespace {
         && in_array('modifypass', oneclickvirt_AllowFunction()['client'], true), 'standard client callbacks missing');
     $dual = $params;
     $dual['configoptions'] += ['network_type'=>'nat_ipv4_ipv6','nat_limit'=>3,'udp_enabled'=>'true'];
-    check(isset(oneclickvirt_ClientArea($dual)['ipv6_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
-        'IPv6 tab or opt-in proxy behavior changed');
+    $onlyIPv6 = array_replace_recursive($dual, ['configoptions'=>['network_type'=>'ipv6_only']]);
+    check(isset(oneclickvirt_ClientArea($params)['ipv6_acl'], oneclickvirt_ClientArea($dual)['nat_acl'])
+        && !isset(oneclickvirt_ClientArea($onlyIPv6)['nat_acl']) && !isset(oneclickvirt_ClientArea($dual)['proxy_acl']),
+        'IPv4 products should be able to request IPv6, and IPv6-only products have no NAT tab');
+    check(in_array('ipv6apply', oneclickvirt_AllowFunction()['client'], true)
+        && !in_array('ipv6add', oneclickvirt_AllowFunction()['client'], true)
+        && !in_array('ipv6del', oneclickvirt_AllowFunction()['client'], true),
+        'the IPv6 applicant must not call IPv6 port mapping functions');
+    check(oneclickvirt_savedIPv6('192.0.2.41, 2001:db8::41/64, invalid, 2001:db8::42/129') === '2001:db8::41/64',
+        'saved IPv6 display must not accept IPv4, invalid text, or an invalid prefix');
     // Magic Finance can render the fragment before it executes any scripts.
     \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'<billing-item>', 'domainstatus'=>'Active',
         'dedicatedip'=>'192.0.2.41', 'port'=>22022, 'username'=>'test-login', 'password'=>'never-render-this'];
@@ -323,7 +341,7 @@ namespace {
             && \think\Db::$updates === $before,
             'product status must show the actual bound instance state despite stale product node config');
     }
-    foreach (['natlist'=>'/ports', 'ipv6list'=>'/ports', 'proxylist'=>'/domains'] as $operation => $suffix) {
+    foreach (['natlist'=>'/ports', 'proxylist'=>'/domains'] as $operation => $suffix) {
         $calls = count(Client::$requests);
         Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $actualNode, ['code'=>200,'data'=>[['id'=>5]]]];
         $list = ('oneclickvirt_' . $operation)($params);
@@ -427,11 +445,23 @@ namespace {
     check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,
         'UDP disabled but request went to controller');
     Client::$responses = [['code'=>200,'data'=>['portId'=>8,'taskId'=>77]]];
-    check(oneclickvirt_ipv6add($dual)['status'] === 'success', 'IPv6 add unexpectedly failed');
+    check(oneclickvirt_natadd($dual)['status'] === 'success', 'IPv4 NAT add unexpectedly failed');
     $request = end(Client::$requests);
     check($request[1] === '/api/v1/provisions/instances/42/ports'
-        && $request[2]['json']['manualPortLimit'] === 3 && $request[2]['json']['ipv6Enabled'] === true
-        && $request[2]['json']['udpEnabled'] === true, 'port family or product policy missing');
+        && $request[2]['json']['manualPortLimit'] === 3 && $request[2]['json']['ipv6Enabled'] === false
+        && $request[2]['json']['udpEnabled'] === true, 'IPv4 NAT family or product policy missing');
+    Client::$responses = [['code'=>200, 'data'=>['address'=>'', 'canApply'=>true, 'status'=>'available']]];
+    $ipv6 = oneclickvirt_ipv6info($params);
+    check($ipv6['status'] === 'success' && $ipv6['data']['address'] === '' && $ipv6['data']['canApply']
+        && end(Client::$requests)[0] === 'GET' && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ipv6',
+        'opening the IPv6 tab must only read status, never request an address');
+    $GLOBALS['test_fields'] = ['post.guestPort'=>443, 'post.address'=>'2001:db8::9999', 'post.id'=>999];
+    Client::$responses = [['code'=>200, 'data'=>['status'=>'queued']]];
+    check(oneclickvirt_ipv6apply($params)['status'] === 'success', 'independent IPv6 request failed');
+    $request = end(Client::$requests);
+    check($request[0] === 'POST' && $request[1] === '/api/v1/provisions/instances/42/ipv6'
+        && $request[2]['query'] === ['providerId'=>2,'domain'=>'test-841'] && !isset($request[2]['json']),
+        'independent IPv6 must use the saved scope and must not submit a browser-supplied address or port');
     $GLOBALS['test_fields'] = ['post.portId'=>8];
     Client::$responses = [['code'=>200,'data'=>['taskId'=>79]]];
     check(oneclickvirt_natdel($params)['status'] === 'success' && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports/8',

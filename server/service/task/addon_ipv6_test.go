@@ -1,0 +1,137 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	adminModel "oneclickvirt/model/admin"
+	providerModel "oneclickvirt/model/provider"
+	"oneclickvirt/service/ipv6pool"
+
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:independent-ipv6?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := db.AutoMigrate(&adminModel.Task{}, &adminModel.SystemConfig{}, &providerModel.ProviderIPv6Pool{}, &providerModel.Provider{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`INSERT INTO providers (id,uuid,name,type,owner_admin_id,enable_traffic_control,traffic_limited) VALUES (3,'provider-3','node-3','incus',17,false,false)`,
+		`CREATE TABLE instances (id integer primary key, uuid text, provider text, provider_id integer, user_id integer, name text, provider_vm_id text, status text, network_type text, instance_type text, desired_state text, public_ip text, private_ip text, ssh_port integer, public_ipv6 text, ipv6_address text, max_traffic integer default 0, traffic_limited bool default false, updated_at datetime, deleted_at datetime)`,
+		`INSERT INTO instances (id,uuid,provider,provider_id,user_id,name,status,network_type,instance_type,public_ip,private_ip,ssh_port) VALUES (42,'instance-42','node-3',3,7,'guest','running','nat_ipv4','container','198.51.100.2','192.168.2.2',22000)`,
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, vm := uint(3), uint(42)
+	tunnel := uint(8)
+	const address = "2a01:4f8:12::10"
+	for _, row := range []providerModel.ProviderIPv6Pool{
+		{ProviderID: node, Address: "2a01:4f8:12::8", Source: ipv6pool.SourceTunnel, TunnelID: &tunnel},
+		{ProviderID: node, Address: address, Source: "manual"},
+		{ProviderID: node, Address: "2a01:4f8:12::11", Source: "manual"},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	svc := new(TaskService)
+	in := IndependentIPv6Request{ProviderID: node, InstanceID: vm, Domain: "guest", OwnerID: 17}
+	wrong := in
+	wrong.Domain = "different"
+	if _, _, err := svc.QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
+		t.Fatalf("domain mismatch: %v", err)
+	}
+	wrong = in
+	wrong.OwnerID = 18
+	if _, _, err := svc.QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
+		t.Fatalf("owner mismatch: %v", err)
+	}
+	type result struct {
+		job     adminModel.Task
+		created bool
+		err     error
+	}
+	var wg sync.WaitGroup
+	results := make(chan result, 4)
+	for range cap(results) {
+		wg.Go(func() {
+			job, created, err := svc.QueueIndependentIPv6(ctx, db, in)
+			results <- result{job, created, err}
+		})
+	}
+	wg.Wait()
+	close(results)
+	var queued adminModel.Task
+	count := 0
+	for r := range results {
+		if r.err != nil || r.job.ID == 0 || (queued.ID != 0 && queued.ID != r.job.ID) {
+			t.Fatalf("queue result %+v", r)
+		}
+		queued = r.job
+		if r.created {
+			count++
+		}
+	}
+	if count != 1 || queued.IsForceStoppable {
+		t.Fatalf("queued %d jobs", count)
+	}
+	// Quota-constrained nodes must fail closed before allocating a second NIC.
+	if err := db.Exec("UPDATE providers SET enable_traffic_control = true WHERE id = ?", node).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := executeIndependentIPv6(ctx, db, &queued, func(context.Context, uint, string, string) error {
+		t.Fatal("traffic-controlled guest reached provider mutation")
+		return nil
+	}); !errors.Is(err, ErrIPv6Unavailable) {
+		t.Fatalf("traffic guard: %v", err)
+	}
+	if err := db.Exec("UPDATE providers SET enable_traffic_control = false WHERE id = ?", node).Error; err != nil {
+		t.Fatal(err)
+	}
+	postFailure := errors.New("attachment uncertain")
+	if err := executeIndependentIPv6(ctx, db, &queued, func(context.Context, uint, string, string) error { return postFailure }); !errors.Is(err, postFailure) {
+		t.Fatalf("uncertain attachment: %v", err)
+	}
+	var binding providerModel.ProviderIPv6Pool
+	if err := db.Where("instance_id = ?", vm).Take(&binding).Error; err != nil || binding.Address != address || binding.TunnelID != nil {
+		t.Fatalf("reservation not retained or used tunnel: %+v, %v", binding, err)
+	}
+	var guest providerModel.Instance
+	if err := db.First(&guest, vm).Error; err != nil || guest.PublicIPv6 != "" || guest.IPv6Address != "" {
+		t.Fatalf("published uncertain address: %+v, %v", guest, err)
+	}
+	verify := func(_ context.Context, n uint, name, addr string) error {
+		if n != node || name != "guest" || addr != address {
+			t.Fatalf("reconciled wrong target: %d %q %q", n, name, addr)
+		}
+		return nil
+	}
+	if err := executeIndependentIPv6(ctx, db, &queued, verify); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&guest, vm).Error; err != nil || guest.PublicIPv6 != address || guest.IPv6Address != address ||
+		guest.Status != "running" || guest.NetworkType != "nat_ipv4" || guest.PublicIP != "198.51.100.2" ||
+		guest.PrivateIP != "192.168.2.2" || guest.SSHPort != 22000 {
+		t.Fatalf("wrong guest state after attachment: %+v, %v", guest, err)
+	}
+	if _, created, err := svc.QueueIndependentIPv6(ctx, db, in); err != nil || created {
+		t.Fatalf("retry queued a new attachment: %v %v", created, err)
+	}
+}

@@ -243,6 +243,8 @@ func (s *TaskService) executeTaskLogic(ctx context.Context, task *adminModel.Tas
 		return s.executeDeleteInstanceTask(ctx, task)
 	case "reset", "rebuild":
 		return s.executeResetInstanceTask(ctx, task)
+	case IndependentIPv6Task:
+		return s.runIndependentIPv6(ctx, task)
 	case "reset-password":
 		return s.executeResetPasswordTask(ctx, task)
 	case "create-port-mapping":

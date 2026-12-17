@@ -23,6 +23,7 @@ func InitProvisionRouter(router *gin.RouterGroup) {
 	provision.RegisterDirectPasswordRoutes(instances)
 	provision.RegisterDirectReinstallRoutes(instances)
 	provision.RegisterDirectDomainRoutes(instances)
+	provision.RegisterDirectIPv6Routes(instances)
 	group.GET("/:provisionId", provision.Get)
 	group.GET("/:provisionId/traffic", provision.GetTraffic)
 	group.PUT("/:provisionId/traffic", provision.SetTrafficLimit)

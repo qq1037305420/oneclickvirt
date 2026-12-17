@@ -16,6 +16,10 @@
                     <td id="info-ip">{$initial_ip_address|raw}</td>
                 </tr>
                 <tr>
+                    <th>公网 IPv6</th>
+                    <td id="info-ipv6">{$initial_public_ipv6|raw}</td>
+                </tr>
+                <tr>
                     <th>SSH端口</th>
                     <td id="info-port">{$initial_ssh_port|raw}</td>
                 </tr>
@@ -81,7 +85,7 @@
             try {
                 const data = (await call('getinfo')).data;
                 if (!data || !('instance_name' in data)) throw new Error('暂时无法读取实时信息。');
-                const fields = {'#info-name':'instance_name', '#info-ip':'ip_address', '#info-port':'ssh_port',
+                const fields = {'#info-name':'instance_name', '#info-ip':'ip_address', '#info-ipv6':'public_ipv6', '#info-port':'ssh_port',
                     '#info-username':'username', '#info-traffic':'traffic_text'};
                 for (const [selector, key] of Object.entries(fields)) get(selector).textContent = data[key] || '—';
                 secret = typeof data.password === 'string' ? data.password : '';

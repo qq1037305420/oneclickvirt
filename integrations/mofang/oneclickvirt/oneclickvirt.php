@@ -17,8 +17,8 @@ function oneclickvirt_ConfigOptions()
         'disk' => ['硬盘 (GiB)', '10'], 'bandwidth' => ['带宽 (Mbps)', '100'],
         'instance_type' => ['实例类型', 'container', ['container' => '容器', 'vm' => '虚拟机']],
         'network_type' => ['网络类型', 'nat_ipv4', [
-            'nat_ipv4' => 'NAT IPv4', 'nat_ipv4_ipv6' => 'NAT IPv4+IPv6',
-            'dedicated_ipv4' => '独立 IPv4', 'dedicated_ipv4_ipv6' => '独立 IPv4+IPv6',
+            'nat_ipv4' => 'NAT IPv4', 'nat_ipv4_ipv6' => 'NAT IPv4（IPv6 按需申请）',
+            'dedicated_ipv4' => '独立 IPv4', 'dedicated_ipv4_ipv6' => '独立 IPv4（IPv6 按需申请）',
             'ipv6_only' => '仅 IPv6', 'no_port_mapping' => '无端口映射',
         ]],
         'nat_limit' => ['端口规则上限', '5'],
@@ -475,6 +475,11 @@ function oneclickvirt_CreateAccount($params)
     } catch (InvalidArgumentException $e) {
         return oneclickvirt_reply(false, $e->getMessage());
     }
+    $network = $cfg['network_type'] ?? 'nat_ipv4';
+    // For IPv4-capable products IPv6 is an add-on, not part of creation.
+    // An explicitly IPv6-only product still needs IPv6 to function.
+    $ipv4AtCreation = ['nat_ipv4_ipv6' => 'nat_ipv4', 'dedicated_ipv4_ipv6' => 'dedicated_ipv4'];
+    $network = $ipv4AtCreation[$network] ?? $network;
     $res = oneclickvirt_request($params, 'POST', '/api/v1/provisions', [
         'headers' => ['Idempotency-Key' => hash('sha256', json_encode([$target['serverId'], $target['hostId']]))],
         'json' => [
@@ -483,7 +488,7 @@ function oneclickvirt_CreateAccount($params)
             'memory' => (int) ($cfg['memory'] ?? 512), 'disk' => (int) ($cfg['disk'] ?? 10),
             'bandwidth' => (int) ($cfg['bandwidth'] ?? 100),
             'instance_type' => $cfg['instance_type'] ?? 'container',
-            'network_type' => $cfg['network_type'] ?? 'nat_ipv4', 'trafficLimitMB' => $quota,
+            'network_type' => $network, 'trafficLimitMB' => $quota,
         ],
     ]);
     if (!oneclickvirt_ok($res)) {
@@ -896,7 +901,7 @@ function oneclickvirt_CreateTicket($params) { return oneclickvirt_Sync($params);
 
 function oneclickvirt_AllowFunction()
 {
-    return ['client' => ['natlist', 'natadd', 'natdel', 'ipv6list', 'ipv6add', 'ipv6del',
+    return ['client' => ['natlist', 'natadd', 'natdel', 'ipv6info', 'ipv6apply',
         'proxylist', 'proxyverification', 'proxyadd', 'proxydel', 'getinfo', 'modifypass'], 'admin' => []];
 }
 
@@ -983,7 +988,7 @@ function oneclickvirt_natlist($params)
     return oneclickvirt_clientResult(oneclickvirt_instanceList($params, '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
 }
 
-function oneclickvirt_natadd($params, $ipv6 = false)
+function oneclickvirt_natadd($params)
 {
     if ((int) input('post.portCount', 1) !== 1) {
         return oneclickvirt_reply(false, '请逐个添加端口。');
@@ -997,7 +1002,7 @@ function oneclickvirt_natadd($params, $ipv6 = false)
     $description = trim((string) input('post.description', ''));
     $description = function_exists('mb_substr') ? mb_substr($description, 0, 100, 'UTF-8') : $description;
     $res = oneclickvirt_instanceRequest($params, 'POST', '/ports', ['json' => [
-        'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => (bool) $ipv6,
+        'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => false,
         'manualPortLimit' => max(0, (int) ($params['configoptions']['nat_limit'] ?? 5)), 'udpEnabled' => $udp,
     ]]);
     return oneclickvirt_clientResult($res, '端口映射任务已提交。', '端口映射未确认。');
@@ -1009,9 +1014,42 @@ function oneclickvirt_natdel($params)
     if ($id < 1) { return oneclickvirt_reply(false, '规则 ID 无效。'); }
     return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。', '端口删除未确认。');
 }
-function oneclickvirt_ipv6list($params) { return oneclickvirt_natlist($params); }
-function oneclickvirt_ipv6add($params) { return oneclickvirt_natadd($params, true); }
-function oneclickvirt_ipv6del($params) { return oneclickvirt_natdel($params); }
+function oneclickvirt_ipv6info($params)
+{
+    $result = oneclickvirt_instanceList($params, '/ipv6');
+    if (oneclickvirt_ok($result)) {
+        $target = oneclickvirt_instanceTarget($params, true);
+        if (oneclickvirt_ok($target) && ($target['data']['row']['domainstatus'] ?? '') !== 'Active') {
+            $result['data']['canApply'] = false;
+        }
+    }
+    return oneclickvirt_clientResult($result, 'IPv6 信息已读取。', '无法读取 IPv6 地址。');
+}
+
+function oneclickvirt_ipv6apply($params)
+{
+    // No address is accepted from the browser. The authorized node decides
+    // whether it can assign a dedicated IPv6 and chooses it from its pool.
+    $result = oneclickvirt_instanceRequest($params, 'POST', '/ipv6');
+    return oneclickvirt_clientResult($result, 'IPv6 申请已受理。', '暂时无法申请 IPv6。');
+}
+
+function oneclickvirt_savedIPv6($value)
+{
+    if (!is_string($value)) {
+        return '';
+    }
+    $addresses = [];
+    foreach (preg_split('/[\s,;]+/', trim($value), -1, PREG_SPLIT_NO_EMPTY) as $entry) {
+        $parts = explode('/', $entry, 2);
+        if (!filter_var($parts[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
+            || (isset($parts[1]) && (!preg_match('/^[0-9]{1,3}$/D', $parts[1]) || (int) $parts[1] > 128))) {
+            continue;
+        }
+        $addresses[$entry] = $entry;
+    }
+    return implode(', ', $addresses);
+}
 
 function oneclickvirt_proxylist($params)
 {
@@ -1090,8 +1128,8 @@ function oneclickvirt_ClientArea($params)
 {
     $network = $params['configoptions']['network_type'] ?? 'nat_ipv4';
     $pages = ['info' => ['name' => '实例信息']];
-    if ($network !== 'no_port_mapping') { $pages['nat_acl'] = ['name' => 'NAT 转发']; }
-    if (strpos($network, 'ipv6') !== false) { $pages['ipv6_acl'] = ['name' => 'IPv6']; }
+    if (!in_array($network, ['no_port_mapping', 'ipv6_only'], true)) { $pages['nat_acl'] = ['name' => 'NAT 转发']; }
+    $pages['ipv6_acl'] = ['name' => 'IPv6'];
     // Like the original module, reverse-proxy callbacks are available but
     // there is no default customer tab (node capability/configuration varies).
     return $pages;
@@ -1111,7 +1149,7 @@ function oneclickvirt_ClientAreaOutput($params, $key)
             'instance_name' => is_array($domain) ? reset($domain) : $domain,
             'status_text' => oneclickvirt_statusText($saved['domainstatus'] ?? $params['domainstatus'] ?? ''),
             'ip_address' => $saved['dedicatedip'] ?? $params['dedicatedip'] ?? '',
-            'public_ipv6' => $saved['assignedips'] ?? $params['assignedips'] ?? '',
+            'public_ipv6' => oneclickvirt_savedIPv6($saved['assignedips'] ?? $params['assignedips'] ?? ''),
             'network_type' => oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''),
             'ssh_port' => (int) ($saved['port'] ?? 0) ?: '',
             'username' => $saved['username'] ?? $params['username'] ?? '',
@@ -1140,7 +1178,7 @@ function oneclickvirt_ClientAreaOutput($params, $key)
         $savedIp = $service > 0 ? Db::name('host')->where('id', $service)->value('assignedips') : '';
         $vars += [
             'initial_network_type' => htmlspecialchars(oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
-            'initial_public_ipv6' => htmlspecialchars((string) ($savedIp ?: '—'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'initial_public_ipv6' => htmlspecialchars(oneclickvirt_savedIPv6($savedIp) ?: '—', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
         ];
         return ['template' => 'templates/ipv6.html', 'vars' => $vars];
     }
