@@ -323,12 +323,12 @@ function oneclickvirt_boundFailure($message)
 
 // dcimid is the OneClickVirt instance primary key saved after initial sync.
 // Use the server-side order row, never an ID supplied by the customer.
-function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false)
+function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false, $allowMismatchedNodeRead = false)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
     $provider = (int) ($params['configoptions']['provider_id'] ?? 0);
-    if ($host < 1 || $server < 1 || $provider < 1) {
+    if ($host < 1 || $server < 1 || (!$allowMismatchedNodeRead && $provider < 1)) {
         return null;
     }
     $row = Db::name('host')->where('id', $host)->where('serverid', $server)
@@ -344,7 +344,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     $id = (int) ($row['dcimid'] ?? 0);
     $result = $id > 0 ? oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id) : null;
     $legacyName = null;
-    if ($recoverMissing && ($result === null || (int) ($result['code'] ?? 0) === 404)) {
+    if ($recoverMissing && $provider > 0 && ($result === null || (int) ($result['code'] ?? 0) === 404)) {
         // Only recovery uses a name. A valid dcimid never requires Provision.
         $target = oneclickvirt_target($params);
         if (!oneclickvirt_ok($target)) {
@@ -377,7 +377,9 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         return $result;
     }
     $instance = $result['data'] ?? [];
-    if ((int) ($instance['id'] ?? 0) !== $id || (int) ($instance['providerId'] ?? 0) !== $provider
+    $nodeMismatch = $provider < 1 || (int) ($instance['providerId'] ?? 0) !== $provider;
+    if ((int) ($instance['id'] ?? 0) !== $id
+        || ($nodeMismatch && (!$allowMismatchedNodeRead || $legacyName !== null))
         || ($legacyName !== null && ($instance['name'] ?? '') !== $legacyName)) {
         return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
     }
@@ -402,22 +404,38 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         }
     }
     // Never send administrator or node credentials back to Magic Finance clients.
-    // The existing guest password is displayed only for an active order.
+    // A configured node mismatch is allowed solely for display of an
+    // already-bound ID. Only show its guest password if the saved name also
+    // matches; the mismatch never authorizes updates or a new binding.
+    $sameDomain = !empty($row['domain']) && ($instance['name'] ?? '') === $row['domain'];
     $instance = array_intersect_key($instance, array_fill_keys([
-        'id', 'name', 'status', 'publicIP', 'privateIP', 'publicIPv6', 'ipv6Address',
+        'id', 'name', 'providerId', 'status', 'publicIP', 'privateIP', 'publicIPv6', 'ipv6Address',
         'networkType', 'sshPort', 'username', 'maxTraffic',
-    ], true)) + ['guestPassword' => $legacyName === null && $includeGuestPassword && ($row['domainstatus'] ?? '') === 'Active'
+    ], true)) + ['guestPassword' => $legacyName === null && (!$nodeMismatch || $sameDomain) && $includeGuestPassword && $state === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
-    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced];
+    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch];
 }
 
-function oneclickvirt_boundTraffic($params, $instance)
+function oneclickvirt_boundTraffic($params, $instance, $nodeMismatch = false)
 {
+    if ($nodeMismatch) {
+        // The detail endpoint already authenticated this exact saved ID. The
+        // actual provider/name may be used for this GET only, not operations.
+        $params['configoptions']['provider_id'] = (int) ($instance['providerId'] ?? 0);
+    }
     $target = oneclickvirt_instanceTarget($params, true);
     if (!oneclickvirt_ok($target) || (int) ($instance['id'] ?? 0) !== $target['data']['instanceId']) {
         return ['limitMB' => $instance['maxTraffic'] ?? null];
     }
-    $res = oneclickvirt_directRequest($params, $target['data'], 'GET', '/traffic');
+    $scope = $target['data'];
+    if ($nodeMismatch) {
+        $name = (string) ($instance['name'] ?? '');
+        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', $name)) {
+            return ['limitMB' => $instance['maxTraffic'] ?? null];
+        }
+        $scope['domain'] = $name;
+    }
+    $res = oneclickvirt_directRequest($params, $scope, 'GET', '/traffic');
     return oneclickvirt_ok($res) ? ($res['data'] ?? []) : ['limitMB' => $instance['maxTraffic'] ?? null];
 }
 
@@ -565,7 +583,7 @@ function oneclickvirt_syncResult($params, $res)
 
 function oneclickvirt_Sync($params)
 {
-    $bound = oneclickvirt_boundInstance($params, false, true);
+    $bound = oneclickvirt_boundInstance($params, false, true, true);
     if ($bound !== null) {
         if (!oneclickvirt_ok($bound)) {
             return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法读取实例。'));
@@ -1007,10 +1025,10 @@ function oneclickvirt_modifypass($params)
 
 function oneclickvirt_getinfo($params)
 {
-    $bound = oneclickvirt_boundInstance($params, true, true);
+    $bound = oneclickvirt_boundInstance($params, true, true, true);
     if ($bound !== null && oneclickvirt_ok($bound)) {
         $vm = $bound['data'];
-        return oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm), $vm['guestPassword']);
+        return oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm, $bound['nodeMismatch']), $vm['guestPassword']);
     }
     if (($bound['errorCode'] ?? '') === 'BOUND_INSTANCE_MISMATCH') {
         return oneclickvirt_reply(false, $bound['msg']);

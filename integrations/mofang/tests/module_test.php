@@ -299,6 +299,34 @@ namespace {
         && array_column(array_slice(Client::$requests, $before), 1) === [
             '/api/v1/admin/instances/42','/api/v1/provisions/instances/42/traffic'],
         'information and traffic must read directly by stored ID');
+    $actualNode = $boundGuest;
+    $actualNode['data']['providerId'] = 9;
+    $actualNode['data']['password'] = 'known-guest-password';
+    $actualNode['data']['serverToken'] = 'never-render-admin-auth';
+    $before = \think\Db::$updates;
+    Client::$responses = [$actualNode, ['code'=>200,'data'=>['usedMB'=>1024,'limitMB'=>2048,'remainingMB'=>1024]]];
+    $shown = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
+    check($shown['status'] === 'success' && $shown['data']['ip_address'] === '192.0.2.42'
+        && $shown['data']['password'] === 'known-guest-password' && strpos($shown['data']['traffic_text'], '1.00 GiB') !== false
+        && strpos(json_encode($shown), 'never-render-admin-auth') === false && \think\Db::$updates === $before
+        && end(Client::$requests)[2]['query'] === ['providerId'=>9,'domain'=>'test-841'],
+        'actual node must be used only for display, including confirmed guest password and traffic');
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
+    check(oneclickvirt_natlist($params)['status'] === 'error'
+        && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
+        'NAT must keep checking the configured node, even after a read-only display');
+    $otherName = $actualNode;
+    $otherName['data']['name'] = 'another-host';
+    Client::$responses = [$otherName, ['code'=>200,'data'=>[]]];
+    $shown = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
+    check($shown['status'] === 'success' && $shown['data']['password'] === ''
+        && \think\Db::$updates === $before, 'unconfirmed domain must not disclose guest credentials');
+    $wrongId = $actualNode;
+    $wrongId['data']['id'] = 99;
+    Client::$responses = [$wrongId];
+    check(oneclickvirt_getinfo($params + ['domainstatus'=>'Active'])['status'] === 'error'
+        && \think\Db::$updates === $before && Client::$responses === [],
+        'a different returned ID must never be shown or saved');
     \think\Db::$hostRows[841]['domainstatus'] = 'Suspended';
     Client::$responses = [$boundGuest, ['code'=>200,'data'=>[]]];
     $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
