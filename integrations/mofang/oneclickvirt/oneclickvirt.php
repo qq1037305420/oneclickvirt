@@ -226,6 +226,10 @@ function oneclickvirt_provision($params)
     $result = oneclickvirt_request($params, 'GET', '/api/v1/provisions/by-domain', [
         'query' => ['providerId' => $target['providerId'], 'domain' => $target['domain']],
     ]);
+    if ((int) ($result['code'] ?? 0) === 404 && ($result['msg'] ?? '') === 'API endpoint not found') {
+        return ['code' => 503, 'errorCode' => 'PROVISION_ROUTE_MISSING',
+            'msg' => '当前地址的 OneClickVirt 不支持 domain 查询，请确认新版主控已启动、反代指向正确端口。'];
+    }
     if (oneclickvirt_ok($result)) {
         $data = $result['data'] ?? [];
         $instance = $data['instance'] ?? null;
@@ -369,10 +373,32 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         return null;
     }
     $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
+    if (!$recover && $legacyName === null && $recoverMissing && in_array($state, ['Active', 'Suspended'], true)
+        && (int) ($result['code'] ?? 0) === 404) {
+        // A stale binding must not block reading old orders by domain, but
+        // falling back to a name must never repair or replace the binding.
+        $order = $orderResult ?? oneclickvirt_provision($params);
+        if ((int) ($order['code'] ?? 0) === 404) {
+            $match = oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider);
+            if (!oneclickvirt_ok($match)) {
+                return $match;
+            }
+            $newID = $match['data']['id'];
+            if ($newID === $id) {
+                return oneclickvirt_boundFailure('节点列表中找到该实例，但按实例 ID 无法读取详情，请核对主控地址和账号权限。');
+            }
+            $id = $newID;
+            $legacyName = $match['data']['name'];
+            $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
+        } elseif (!oneclickvirt_ok($order)) {
+            return oneclickvirt_boundFailure(oneclickvirt_message($order, '已保存的实例 ID 无法读取，开通记录也未确认。'));
+        }
+    }
     if (!oneclickvirt_ok($result)) {
         if ($recover || $legacyName !== null) {
-            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH',
-                'msg' => oneclickvirt_message($result, '未能按实例 ID 读取信息，请稍后重试。')];
+            return oneclickvirt_boundFailure((int) ($result['code'] ?? 0) === 404
+                ? '找到了实例编号，但主控未返回实例详情。实例可能已删除，或当前魔方账号看不到此实例。'
+                : oneclickvirt_message($result, '未能按实例 ID 读取信息，请稍后重试。'));
         }
         return $result;
     }

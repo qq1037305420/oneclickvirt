@@ -338,6 +338,20 @@ namespace {
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
         && $read['data']['password'] === '' && \think\Db::$hostRows[841]['dcimid'] === 0,
         'manual legacy sync must read information without creating an order or binding');
+    // A saved stale ID plus a missing Provision is not a reason to hide the
+    // unique legacy match; it is still not authoritative enough to rebind it.
+    \think\Db::$hostRows[841]['dcimid'] = 90;
+    Client::$responses = [['code'=>404], ['code'=>404,'msg'=>'资源不存在'], $list, $guest];
+    $read = oneclickvirt_Sync($params);
+    check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
+        && \think\Db::$hostRows[841]['dcimid'] === 90 && $read['data']['password'] === ''
+        && Client::$responses === [], 'stale dcimid hid the exact legacy match or was overwritten');
+    \think\Db::$hostRows[841]['dcimid'] = 0;
+    $before = count(Client::$requests);
+    Client::$responses = [['code'=>404,'msg'=>'API endpoint not found','path'=>'/api/v1/provisions/by-domain']];
+    $reply = oneclickvirt_CreateAccount($params);
+    check($reply['status'] === 'error' && strpos($reply['msg'], '不支持 domain 查询') !== false
+        && count(Client::$requests) === $before + 1, 'uninstalled domain route must not trigger a new create');
     $list['data']['list'][0]['providerId'] = 2;
     Client::$responses = [['code'=>404], $list];
     $response = oneclickvirt_getinfo($params);
