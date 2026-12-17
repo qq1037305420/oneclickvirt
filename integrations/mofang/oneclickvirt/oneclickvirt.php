@@ -271,9 +271,9 @@ function oneclickvirt_rememberPendingInstance($target, $result)
     $query->update(['dcimid' => $id]); // No status, credentials or connection-field writes.
 }
 
-// Legacy orders were not created through Provision. Resolve their saved
-// domain only to show non-secret information; a name match is not a binding.
-function oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider)
+// Find a unique exact legacy name on the configured provider. Verify its
+// details again by ID before writing the current order.
+function oneclickvirt_legacyDomainMatch($params, $row, $provider)
 {
     $name = (string) ($row['domain'] ?? '');
     if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', $name)) {
@@ -313,10 +313,6 @@ function oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider
         return oneclickvirt_boundFailure('商品绑定节点没有与订单 domain 完全同名的实例。');
     }
     $id = reset($matches);
-    if (Db::name('host')->where('serverid', $server)->where('dcimid', $id)
-        ->where('id', '<>', $host)->field('id')->find()) {
-        return oneclickvirt_boundFailure('该实例已经关联到同一服务器的另一笔订单。');
-    }
     return ['code' => 200, 'data' => ['id' => $id, 'name' => $name]];
 }
 
@@ -348,13 +344,12 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     if ($recover) {
         $order = $orderResult ?? oneclickvirt_provision($params);
         if ((int) ($order['code'] ?? 0) === 404 && ($row['domain'] ?? '') !== '') {
-            $match = oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider);
+            $match = oneclickvirt_legacyDomainMatch($params, $row, $provider);
             if (!oneclickvirt_ok($match)) {
                 return $match;
             }
             $id = $match['data']['id'];
             $legacyName = $match['data']['name'];
-            $recover = false; // A legacy name lookup must not populate dcimid.
         } elseif (!oneclickvirt_live($order)) {
             return oneclickvirt_boundFailure((int) ($order['code'] ?? 0) === 404
                 ? '此订单没有开通记录，也没有可查询的 domain。仅显示魔方已保存的信息。'
@@ -375,11 +370,11 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
     if (!$recover && $legacyName === null && $recoverMissing && in_array($state, ['Active', 'Suspended'], true)
         && (int) ($result['code'] ?? 0) === 404) {
-        // A stale binding must not block reading old orders by domain, but
-        // falling back to a name must never repair or replace the binding.
+        // Repair a stale ID only after a unique exact match on the
+        // configured node and an independent successful detail lookup.
         $order = $orderResult ?? oneclickvirt_provision($params);
         if ((int) ($order['code'] ?? 0) === 404) {
-            $match = oneclickvirt_legacyDomainMatch($params, $row, $host, $server, $provider);
+            $match = oneclickvirt_legacyDomainMatch($params, $row, $provider);
             if (!oneclickvirt_ok($match)) {
                 return $match;
             }
@@ -407,21 +402,23 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         || ($legacyName !== null && ($instance['name'] ?? '') !== $legacyName)) {
         return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
     }
-    if ($recover) {
-        $query = Db::name('host')->where('id', $host)->where('serverid', $server)->where('domainstatus', $state);
-        if (($row['dcimid'] ?? null) === null) {
+    $bindingSynced = $recover || $legacyName !== null;
+    if ($bindingSynced) {
+        $previousID = $row['dcimid'] ?? null;
+        $domain = (string) ($row['domain'] ?? '');
+        $query = Db::name('host')->where('id', $host)->where('serverid', $server)
+            ->where('domain', $domain)->where('domainstatus', $state);
+        if ($previousID === null) {
             $query->whereNull('dcimid');
         } else {
-            $query->where('dcimid', 0);
+            $query->where('dcimid', (int) $previousID);
         }
         if (!$query->update(['dcimid' => $id])) {
-            // Another request may have saved the same binding; do not return
-            // this guest if the order was moved or linked to a different one.
+            // If the order changed meanwhile, never overwrite its new binding.
             $current = Db::name('host')->where('id', $host)->where('serverid', $server)
-                ->where('domainstatus', $state)->field('dcimid')->find();
+                ->where('domain', $domain)->where('domainstatus', $state)->field('dcimid')->find();
             if ((int) ($current['dcimid'] ?? 0) !== $id) {
-                return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH',
-                    'msg' => '订单绑定已变化，请重新拉取实例信息。'];
+                return oneclickvirt_boundFailure('订单绑定已变化，请重新拉取实例信息。');
             }
         }
     }
@@ -432,7 +429,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         'networkType', 'sshPort', 'username', 'maxTraffic',
     ], true)) + ['guestPassword' => $legacyName === null && $includeGuestPassword && ($row['domainstatus'] ?? '') === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
-    return ['code' => 200, 'data' => $instance];
+    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced];
 }
 
 function oneclickvirt_boundTraffic($params, $instance)
@@ -607,7 +604,7 @@ function oneclickvirt_Sync($params)
             if (!oneclickvirt_ok($bound)) {
                 return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法查询旧实例。'));
             }
-            return oneclickvirt_reply(true, '已读取实例信息，未修改订单绑定。')
+            return oneclickvirt_reply(true, !empty($bound['bindingSynced']) ? '已同步实例 ID。' : '已读取实例信息。')
                 + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
         }
     }

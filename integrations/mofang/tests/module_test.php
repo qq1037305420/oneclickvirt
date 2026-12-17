@@ -325,27 +325,30 @@ namespace {
         ['id'=>11, 'providerId'=>2, 'name'=>'test-841-backup'],
         $legacy,
     ]]];
+    \think\Db::$hostRows[900] = ['serverid'=>3, 'domain'=>'different-order', 'domainstatus'=>'Active', 'dcimid'=>42];
+    $beforeOrder = \think\Db::$hostRows[841];
     $before = count(Client::$requests);
     Client::$responses = [['code'=>404], $list, $guest, ['code'=>200,'data'=>['list'=>[]]]];
     $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
     $paths = array_column(array_slice(Client::$requests, $before), 1);
     check($info['status'] === 'success' && $info['data']['password'] === ''
-        && \think\Db::$hostRows[841]['dcimid'] === 0
+        && \think\Db::$hostRows[841] === array_replace($beforeOrder, ['dcimid'=>42])
+        && \think\Db::$hostRows[900]['dcimid'] === 42
         && $paths === ['/api/v1/provisions/by-domain','/api/v1/admin/instances','/api/v1/admin/instances/42','/api/v1/admin/traffic/instances'],
-        'a unique legacy match should read by ID without binding or exposing credentials');
+        'a unique legacy match may share an ID, must write only current dcimid and must not expose credentials');
+    \think\Db::$hostRows[841]['dcimid'] = null;
     Client::$responses = [['code'=>404], $list, $guest];
     $read = oneclickvirt_Sync($params);
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
-        && $read['data']['password'] === '' && \think\Db::$hostRows[841]['dcimid'] === 0,
-        'manual legacy sync must read information without creating an order or binding');
-    // A saved stale ID plus a missing Provision is not a reason to hide the
-    // unique legacy match; it is still not authoritative enough to rebind it.
+        && $read['data']['password'] === '' && \think\Db::$hostRows[841]['dcimid'] === 42,
+        'manual legacy sync should fill null dcimid without creating an order');
+    // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
     Client::$responses = [['code'=>404], ['code'=>404,'msg'=>'资源不存在'], $list, $guest];
     $read = oneclickvirt_Sync($params);
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
-        && \think\Db::$hostRows[841]['dcimid'] === 90 && $read['data']['password'] === ''
-        && Client::$responses === [], 'stale dcimid hid the exact legacy match or was overwritten');
+        && \think\Db::$hostRows[841]['dcimid'] === 42 && $read['data']['password'] === ''
+        && Client::$responses === [], 'stale dcimid was not repaired from the exact legacy match');
     \think\Db::$hostRows[841]['dcimid'] = 0;
     $before = count(Client::$requests);
     Client::$responses = [['code'=>404,'msg'=>'API endpoint not found','path'=>'/api/v1/provisions/by-domain']];
@@ -355,8 +358,10 @@ namespace {
     $list['data']['list'][0]['providerId'] = 2;
     Client::$responses = [['code'=>404], $list];
     $response = oneclickvirt_getinfo($params);
-    check($response['status'] === 'error' && strpos($response['msg'], '同名') !== false && Client::$responses === [],
-        'multiple exact instances on the same node must not trigger a detail request');
+    check($response['status'] === 'error' && strpos($response['msg'], '同名') !== false && Client::$responses === []
+        && \think\Db::$hostRows[841]['dcimid'] === 0,
+        'multiple exact instances on the same node must not fetch details or change the order');
+    unset(\think\Db::$hostRows[900]);
     \think\Db::$hostRows[841] = ['serverid'=>3,'domain'=>'test-841','domainstatus'=>'Pending'];
     check(oneclickvirt_ClientAreaOutput($dual, 'nat_acl')['template'] === 'templates/nat.html'
         && oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl')['template'] === 'templates/ipv6.html',

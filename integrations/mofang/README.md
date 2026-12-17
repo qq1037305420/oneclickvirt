@@ -1,7 +1,6 @@
 # 魔方财务 OneClickVirt 模块
 
-可部署的 [`oneclickvirt/`](oneclickvirt/) 目录包含 PHP 入口和模板，测试单独保存在本目录。使用新主机订单测试，模块不会认领按旧 API
-创建的同名机器。后端接口见 [Provision API](../../docs/provision-api.md)。
+可部署的 [`oneclickvirt/`](oneclickvirt/) 目录包含 PHP 入口和模板，测试单独保存在本目录。可以使用新主机订单测试；旧订单只有在商品节点内找到唯一同名实例时才会补写实例 ID。后端接口见 [Provision API](../../docs/provision-api.md)。
 
 1. 部署同一版本的 OneClickVirt 后端和 Web 前端。在魔方的服务器模块目录
    下复制或覆盖整个 [`oneclickvirt/`](oneclickvirt/) 目录：
@@ -28,7 +27,8 @@
    部署仍需把该函数接到魔方现有的 cron 钩子。也可以点「同步状态」。
    「实例信息」先显示已保存的数据。模块用魔方订单的 `domain` 和商品的节点 ID 查开通状态，
    不发送或拼接 `externalRef`。如果旧单没有开通记录，可以读取同节点唯一同名实例的非敏感信息；
-   同名歧义会报错。旧实例不会被自动认领，不显示密码，也不通过名称执行修改或删除。
+   同名歧义会报错。确认唯一匹配后可补写当前订单的 `dcimid`，允许多个订单使用同一实例 ID；
+   按名称补写的响应不带密码，也不通过名称执行修改或删除。
    用「VNC」操作跳转到 OneClickVirt。管理员用自己的 OneClickVirt 账号登录后，
    在已有控制台里选择 VNC 或节点提供的容器/串口终端。这不是客户免登录入口。
 
