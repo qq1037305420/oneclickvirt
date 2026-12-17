@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -610,8 +611,14 @@ func (s *LimitService) GetUsersTrafficRanking(page, pageSize int, username, nick
 	return result, total, nil
 }
 
+// Zero is reserved for system-owned instances, not a user account.
+var errSystemTrafficOwner = errors.New("不能对系统实例使用用户流量操作")
+
 // SetUserTrafficLimit 设置用户流量限制
 func (s *LimitService) SetUserTrafficLimit(userID uint, reason string) error {
+	if userID == 0 {
+		return errSystemTrafficOwner
+	}
 	now := time.Now()
 	return global.APP_DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&user.User{}).
@@ -636,6 +643,9 @@ func (s *LimitService) SetUserTrafficLimit(userID uint, reason string) error {
 
 // RemoveUserTrafficLimit 解除用户流量限制
 func (s *LimitService) RemoveUserTrafficLimit(userID uint) error {
+	if userID == 0 {
+		return errSystemTrafficOwner
+	}
 	now := time.Now()
 	if err := global.APP_DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&user.User{}).
@@ -665,7 +675,7 @@ func (s *LimitService) RemoveUserTrafficLimit(userID uint) error {
 	}); err != nil {
 		return err
 	}
-	return NewThreeTierLimitService().RecoverTrafficStoppedInstances(context.Background())
+	return NewThreeTierLimitService().recoverTrafficStoppedInstances(context.Background(), userID)
 }
 
 // SetProviderTrafficLimit 设置Provider流量限制

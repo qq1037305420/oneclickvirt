@@ -12,6 +12,12 @@ import (
 
 // RecoverTrafficStoppedInstances 在流量周期重置或流量限制解除后恢复由流量策略自动停机的实例。
 func (s *ThreeTierLimitService) RecoverTrafficStoppedInstances(ctx context.Context) error {
+	return s.recoverTrafficStoppedInstances(ctx, 0)
+}
+
+// A positive user ID scopes an explicit user unlimit. Zero keeps the
+// scheduler's existing global recovery pass, including ownerless provisions.
+func (s *ThreeTierLimitService) recoverTrafficStoppedInstances(ctx context.Context, userID uint) error {
 	const batchSize = 200
 	activeTaskTypes := []string{"start", "stop", "restart", "reset", "rebuild", "delete", "reset-password"}
 	activeTaskStatuses := []string{"pending", "processing", "running", "cancelling"}
@@ -25,7 +31,7 @@ func (s *ThreeTierLimitService) RecoverTrafficStoppedInstances(ctx context.Conte
 		}
 
 		var instances []provider.Instance
-		err := global.APP_DB.Table("instances").
+		query := global.APP_DB.WithContext(ctx).Table("instances").
 			Select("instances.id, instances.user_id, instances.provider_id").
 			Joins("LEFT JOIN users ON users.id = instances.user_id").
 			Joins("LEFT JOIN providers ON providers.id = instances.provider_id").
@@ -39,9 +45,11 @@ func (s *ThreeTierLimitService) RecoverTrafficStoppedInstances(ctx context.Conte
 			  AND tasks.status IN ?
 		)`, activeTaskTypes, activeTaskStatuses).
 			Order("instances.id ASC").
-			Limit(batchSize).
-			Find(&instances).Error
-		if err != nil {
+			Limit(batchSize)
+		if userID > 0 {
+			query = query.Where("instances.user_id = ?", userID)
+		}
+		if err := query.Find(&instances).Error; err != nil {
 			return fmt.Errorf("查询流量自动停机实例失败: %w", err)
 		}
 		if len(instances) == 0 {

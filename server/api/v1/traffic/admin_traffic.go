@@ -463,7 +463,7 @@ type BatchSyncTrafficRequest struct {
 func (api *AdminTrafficAPI) ClearUserTrafficRecords(c *gin.Context) {
 	userIDStr := c.Param("userId")
 	userID, err := strconv.ParseUint(userIDStr, 10, 32)
-	if err != nil {
+	if err != nil || userID == 0 {
 		common.ResponseWithError(c, common.NewError(common.CodeValidationError, "用户ID格式错误"))
 		return
 	}

@@ -23,6 +23,9 @@ func NewClearService() *ClearService {
 // 这会删除 pmacct_traffic_records 表中该用户的所有记录
 // 这是管理员功能，用于清空用户累积的流量统计，重新计数
 func (s *ClearService) ClearUserTrafficRecords(userID uint) (int64, error) {
+	if userID == 0 {
+		return 0, errSystemTrafficOwner
+	}
 	var deletedCount int64
 
 	// 在事务中执行删除操作

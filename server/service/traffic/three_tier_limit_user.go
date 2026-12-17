@@ -113,6 +113,9 @@ func (s *ThreeTierLimitService) CheckAllUsersTrafficLimit(ctx context.Context) e
 // CheckUserTrafficLimit 检查单个用户的流量限制
 // 返回是否被限制
 func (s *ThreeTierLimitService) CheckUserTrafficLimit(userID uint) (bool, error) {
+	if userID == 0 {
+		return false, nil
+	}
 	var u user.User
 	if err := global.APP_DB.First(&u, userID).Error; err != nil {
 		return false, fmt.Errorf("获取用户信息失败: %w", err)
