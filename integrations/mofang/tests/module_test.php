@@ -248,6 +248,52 @@ namespace {
     $missing = oneclickvirt_getinfo($params);
     check($missing['status'] === 'error' && strpos($missing['msg'], '尚未关联') !== false,
         'old orders without a provision record must explain why live data is unavailable');
+    // Active orders without a dcimid recover it by exact externalRef, then
+    // fetch the authoritative instance by its ID, never by task ID or name.
+    $originalOrderRow = \think\Db::$hostRows[841];
+    $boundOrder = $live;
+    $boundOrder['data']['externalRef'] = 'mofang:3:841';
+    $boundOrder['data']['taskId'] = 999;
+    $boundOrder['data']['instance']['providerId'] = 2;
+    $boundGuest = ['code'=>200, 'data'=>[
+        'id'=>42, 'providerId'=>2, 'status'=>'running', 'publicIP'=>'192.0.2.42', 'sshPort'=>2222,
+    ]];
+    \think\Db::$hostRows[841] = ['serverid'=>3, 'dcimid'=>null, 'domainstatus'=>'Active',
+        'dedicatedip'=>'192.0.2.41', 'password'=>'existing-encrypted-guest'];
+    $before = count(Client::$requests);
+    Client::$responses = [$boundOrder, $boundGuest];
+    $info = oneclickvirt_getinfo($params);
+    $paths = array_column(array_slice(Client::$requests, $before), 1);
+    $saved = \think\Db::$hostRows[841];
+    check($info['status'] === 'success' && $info['data']['ip_address'] === '192.0.2.42'
+        && $paths === ['/api/v1/provisions/by-external-ref', '/api/v1/admin/instances/42']
+        && $saved['dcimid'] === 42 && $saved['domainstatus'] === 'Active'
+        && $saved['dedicatedip'] === '192.0.2.41' && $saved['password'] === 'existing-encrypted-guest',
+        'missing dcimid was not recovered by ID alone, or unrelated order data was overwritten');
+    $before = count(Client::$requests);
+    Client::$responses = [$boundGuest];
+    check(oneclickvirt_getinfo($params)['status'] === 'success'
+        && array_column(array_slice(Client::$requests, $before), 1) === ['/api/v1/admin/instances/42'],
+        'stored dcimid must be used directly after recovery');
+    \think\Db::$hostRows[841]['dcimid'] = 0;
+    $foreignOrder = $boundOrder;
+    $foreignOrder['data']['externalRef'] = 'mofang:3:999';
+    $before = count(Client::$requests);
+    Client::$responses = [$foreignOrder];
+    check(oneclickvirt_getinfo($params)['status'] === 'error' && count(Client::$requests) === $before + 1
+        && \think\Db::$hostRows[841]['dcimid'] === 0, 'unrelated order must not resolve a dcimid');
+    $wrongNode = $boundGuest;
+    $wrongNode['data']['providerId'] = 9;
+    Client::$responses = [$boundOrder, $wrongNode];
+    check(oneclickvirt_getinfo($params)['status'] === 'error' && \think\Db::$hostRows[841]['dcimid'] === 0,
+        'the detail response must match the configured provider before filling dcimid');
+    \think\Db::$hostRows[841]['domainstatus'] = 'Suspended';
+    $boundGuest['data']['password'] = 'never-send-this';
+    Client::$responses = [$boundOrder, $boundGuest];
+    $info = oneclickvirt_getinfo($params + ['domainstatus'=>'Active']);
+    check($info['status'] === 'success' && $info['data']['password'] === '',
+        'a recovered suspended order must not disclose the guest password');
+    \think\Db::$hostRows[841] = $originalOrderRow;
     check(oneclickvirt_ClientAreaOutput($dual, 'nat_acl')['template'] === 'templates/nat.html'
         && oneclickvirt_ClientAreaOutput($dual, 'ipv6_acl')['template'] === 'templates/ipv6.html',
         'legacy NAT and IPv6 templates must remain separate');

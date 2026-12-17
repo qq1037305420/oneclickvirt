@@ -245,7 +245,7 @@ function oneclickvirt_rememberPendingInstance($params, $ref, $result)
 
 // dcimid is the OneClickVirt instance primary key saved after initial sync.
 // Use the server-side order row, never an ID supplied by the customer.
-function oneclickvirt_boundInstance($params, $includeGuestPassword = false)
+function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $recoverMissing = false)
 {
     $host = (int) ($params['hostid'] ?? 0);
     $server = oneclickvirt_serverId($params);
@@ -255,18 +255,61 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false)
     }
     $row = Db::name('host')->where('id', $host)->where('serverid', $server)
         ->field('dcimid,domainstatus')->find();
-    $id = (int) ($row['dcimid'] ?? 0);
-    if ($id < 1 || ($row['domainstatus'] ?? '') === 'Pending') {
+    $state = $row['domainstatus'] ?? '';
+    if (!$row || $state === 'Pending') {
         // An early dcimid says the row exists, not that provisioning succeeded.
+        return null;
+    }
+    $id = (int) ($row['dcimid'] ?? 0);
+    $recover = $id === 0 && $recoverMissing && in_array($state, ['Active', 'Suspended'], true);
+    if ($recover) {
+        $order = oneclickvirt_provision($params);
+        if (!oneclickvirt_live($order)) {
+            $msg = (int) ($order['code'] ?? 0) === 404
+                ? '此订单没有可用于查找实例的开通记录。仅显示魔方已保存的信息。'
+                : oneclickvirt_message($order, '未确认此订单的实例 ID，暂无法拉取信息。');
+            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => $msg];
+        }
+        $data = $order['data'];
+        $id = (int) $data['instanceId'];
+        if (($data['externalRef'] ?? '') !== oneclickvirt_reference($params)
+            || (int) ($data['instance']['id'] ?? 0) !== $id
+            || (int) ($data['instance']['providerId'] ?? 0) !== $provider) {
+            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '开通记录与当前订单或商品节点不匹配。'];
+        }
+    }
+    if ($id < 1) {
         return null;
     }
     $result = oneclickvirt_request($params, 'GET', '/api/v1/admin/instances/' . $id);
     if (!oneclickvirt_ok($result)) {
+        if ($recover) {
+            return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH',
+                'msg' => oneclickvirt_message($result, '未能按实例 ID 读取信息，请稍后重试。')];
+        }
         return $result;
     }
     $instance = $result['data'] ?? [];
     if ((int) ($instance['id'] ?? 0) !== $id || (int) ($instance['providerId'] ?? 0) !== $provider) {
         return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH', 'msg' => '已绑定实例和商品节点不匹配，请核对订单配置。'];
+    }
+    if ($recover) {
+        $query = Db::name('host')->where('id', $host)->where('serverid', $server)->where('domainstatus', $state);
+        if (($row['dcimid'] ?? null) === null) {
+            $query->whereNull('dcimid');
+        } else {
+            $query->where('dcimid', 0);
+        }
+        if (!$query->update(['dcimid' => $id])) {
+            // Another request may have saved the same binding; do not return
+            // this guest if the order was moved or linked to a different one.
+            $current = Db::name('host')->where('id', $host)->where('serverid', $server)
+                ->where('domainstatus', $state)->field('dcimid')->find();
+            if ((int) ($current['dcimid'] ?? 0) !== $id) {
+                return ['code' => 409, 'errorCode' => 'BOUND_INSTANCE_MISMATCH',
+                    'msg' => '订单绑定已变化，请重新拉取实例信息。'];
+            }
+        }
     }
     // Never send administrator or node credentials back to Magic Finance clients.
     // The existing guest password is displayed only for an active order.
@@ -848,7 +891,7 @@ function oneclickvirt_modifypass($params)
 
 function oneclickvirt_getinfo($params)
 {
-    $bound = oneclickvirt_boundInstance($params, true);
+    $bound = oneclickvirt_boundInstance($params, true, true);
     if ($bound !== null && oneclickvirt_ok($bound)) {
         $vm = $bound['data'];
         return oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm), $vm['guestPassword']);
