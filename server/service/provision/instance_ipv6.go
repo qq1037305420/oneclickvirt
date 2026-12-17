@@ -63,14 +63,14 @@ func (s *Service) InstanceIPv6(ctx context.Context, actor Actor, node, id uint, 
 		return IndependentIPv6{Address: address, Status: "assigned", Message: "已分配独立 IPv6"}, nil
 	}
 	var providerNode provider.Provider
-	if err = db.Select("id", "type", "enable_traffic_control", "traffic_limited").First(&providerNode, node).Error; err != nil {
+	if err = db.Select("id", "type", "traffic_limited").First(&providerNode, node).Error; err != nil {
 		return IndependentIPv6{}, err
 	}
 	if !task.SupportsIndependentIPv6Network(providerNode, guest) || guest.PublicIPv6 != "" || guest.IPv6Address != "" {
 		return IndependentIPv6{Status: "unsupported", Message: "此实例网络不支持在线申请独立 IPv6"}, nil
 	}
 	if !task.SupportsIndependentIPv6(providerNode, guest) {
-		return IndependentIPv6{Status: "unsupported", Message: "此节点或实例启用了流量控制或出站策略，暂不支持在线申请独立 IPv6"}, nil
+		return IndependentIPv6{Status: "unsupported", Message: "此节点或实例正处于流量限制状态，或实例配置了出站策略，暂不能申请独立 IPv6"}, nil
 	}
 	var job admin.Task
 	err = db.Where("instance_id = ? AND provider_id = ? AND task_type = ?", id, node, task.IndependentIPv6Task).
@@ -113,7 +113,7 @@ func (s *Service) ApplyInstanceIPv6(ctx context.Context, actor Actor, node, id u
 	if !current.CanApply {
 		return current, task.ErrIPv6Unavailable
 	}
-	job, created, err := task.GetTaskService().QueueIndependentIPv6(ctx, s.db, task.IndependentIPv6Request{
+	job, created, err := task.QueueIndependentIPv6(ctx, s.db, task.IndependentIPv6Request{
 		ProviderID: node, InstanceID: id, Domain: domain, OwnerID: actor.ProviderOwnerID,
 	})
 	switch {

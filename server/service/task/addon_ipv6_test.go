@@ -30,9 +30,9 @@ func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sql := range []string{
-		`INSERT INTO providers (id,uuid,name,type,owner_admin_id,enable_traffic_control,traffic_limited) VALUES (3,'provider-3','node-3','incus',17,false,false)`,
-		`CREATE TABLE instances (id integer primary key, uuid text, provider text, provider_id integer, user_id integer, name text, provider_vm_id text, status text, network_type text, instance_type text, desired_state text, public_ip text, private_ip text, ssh_port integer, public_ipv6 text, ipv6_address text, max_traffic integer default 0, traffic_limited bool default false, updated_at datetime, deleted_at datetime)`,
-		`INSERT INTO instances (id,uuid,provider,provider_id,user_id,name,status,network_type,instance_type,public_ip,private_ip,ssh_port) VALUES (42,'instance-42','node-3',3,7,'guest','running','nat_ipv4','container','198.51.100.2','192.168.2.2',22000)`,
+		`INSERT INTO providers (id,uuid,name,type,owner_admin_id,enable_traffic_control,traffic_limited) VALUES (3,'provider-3','node-3','incus',17,true,false)`,
+		`CREATE TABLE instances (id integer primary key, uuid text, provider text, provider_id integer, user_id integer, name text, provider_vm_id text, status text, network_type text, instance_type text, desired_state text, public_ip text, private_ip text, ssh_port integer, public_ipv6 text, ipv6_address text, max_traffic integer default 0, traffic_limited bool default false, egress_profile_id text, updated_at datetime, deleted_at datetime)`,
+		`INSERT INTO instances (id,uuid,provider,provider_id,user_id,name,status,network_type,instance_type,public_ip,private_ip,ssh_port,max_traffic) VALUES (42,'instance-42','node-3',3,7,'guest','running','nat_ipv4','container','198.51.100.2','192.168.2.2',22000,102400)`,
 	} {
 		if err := db.Exec(sql).Error; err != nil {
 			t.Fatal(err)
@@ -51,16 +51,15 @@ func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	svc := new(TaskService)
 	in := IndependentIPv6Request{ProviderID: node, InstanceID: vm, Domain: "guest", OwnerID: 17}
 	wrong := in
 	wrong.Domain = "different"
-	if _, _, err := svc.QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
+	if _, _, err := QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
 		t.Fatalf("domain mismatch: %v", err)
 	}
 	wrong = in
 	wrong.OwnerID = 18
-	if _, _, err := svc.QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
+	if _, _, err := QueueIndependentIPv6(ctx, db, wrong); !errors.Is(err, ErrIPv6Target) {
 		t.Fatalf("owner mismatch: %v", err)
 	}
 	type result struct {
@@ -72,7 +71,7 @@ func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
 	results := make(chan result, 4)
 	for range cap(results) {
 		wg.Go(func() {
-			job, created, err := svc.QueueIndependentIPv6(ctx, db, in)
+			job, created, err := QueueIndependentIPv6(ctx, db, in)
 			results <- result{job, created, err}
 		})
 	}
@@ -92,17 +91,18 @@ func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
 	if count != 1 || queued.IsForceStoppable {
 		t.Fatalf("queued %d jobs", count)
 	}
-	// Quota-constrained nodes must fail closed before allocating a second NIC.
-	if err := db.Exec("UPDATE providers SET enable_traffic_control = true WHERE id = ?", node).Error; err != nil {
+	// Recheck actual enforcement after queuing. A configured quota is allowed,
+	// but an actively restricted instance must not reach provider mutation.
+	if err := db.Exec("UPDATE instances SET traffic_limited = true WHERE id = ?", vm).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := executeIndependentIPv6(ctx, db, &queued, func(context.Context, uint, string, string) error {
-		t.Fatal("traffic-controlled guest reached provider mutation")
+		t.Fatal("traffic-restricted guest reached provider mutation")
 		return nil
 	}); !errors.Is(err, ErrIPv6Unavailable) {
 		t.Fatalf("traffic guard: %v", err)
 	}
-	if err := db.Exec("UPDATE providers SET enable_traffic_control = false WHERE id = ?", node).Error; err != nil {
+	if err := db.Exec("UPDATE instances SET traffic_limited = false WHERE id = ?", vm).Error; err != nil {
 		t.Fatal(err)
 	}
 	postFailure := errors.New("attachment uncertain")
@@ -128,10 +128,10 @@ func TestIndependentIPv6QueueAndReconcile(t *testing.T) {
 	}
 	if err := db.First(&guest, vm).Error; err != nil || guest.PublicIPv6 != address || guest.IPv6Address != address ||
 		guest.Status != "running" || guest.NetworkType != "nat_ipv4" || guest.PublicIP != "198.51.100.2" ||
-		guest.PrivateIP != "192.168.2.2" || guest.SSHPort != 22000 {
+		guest.PrivateIP != "192.168.2.2" || guest.SSHPort != 22000 || guest.MaxTraffic != 102400 {
 		t.Fatalf("wrong guest state after attachment: %+v, %v", guest, err)
 	}
-	if _, created, err := svc.QueueIndependentIPv6(ctx, db, in); err != nil || created {
+	if _, created, err := QueueIndependentIPv6(ctx, db, in); err != nil || created {
 		t.Fatalf("retry queued a new attachment: %v %v", created, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	providerCore "oneclickvirt/provider"
 	ipv6pool "oneclickvirt/service/ipv6pool"
 	runtime "oneclickvirt/service/provider"
+	"oneclickvirt/service/taskgate"
 	"oneclickvirt/utils"
 
 	"gorm.io/gorm"
@@ -44,10 +45,12 @@ func SupportsIndependentIPv6Network(node providerModel.Provider, vm providerMode
 	return vm.NetworkType == "nat_ipv4" || vm.NetworkType == "dedicated_ipv4"
 }
 
-// The legacy IPv4-only accounting rules do not include a second NIC.
+// Configured traffic quotas do not gate address allocation. Keep the guard for
+// active enforcement and egress policy; the separate NIC is not accounted for
+// by the existing IPv4-only monitor.
 func SupportsIndependentIPv6(node providerModel.Provider, vm providerModel.Instance) bool {
 	return SupportsIndependentIPv6Network(node, vm) && vm.EgressProfileID == "" &&
-		!node.EnableTrafficControl && !node.TrafficLimited && vm.MaxTraffic == 0 && !vm.TrafficLimited
+		!node.TrafficLimited && !vm.TrafficLimited
 }
 
 func independentIPv6Target(db *gorm.DB, in IndependentIPv6Request, lock bool) (providerModel.Provider, providerModel.Instance, error) {
@@ -63,7 +66,7 @@ func independentIPv6Target(db *gorm.DB, in IndependentIPv6Request, lock bool) (p
 	if vm.Name != in.Domain {
 		return node, vm, ErrIPv6Target
 	}
-	q = db.Select("id", "type", "owner_admin_id", "enable_traffic_control", "traffic_limited").Where("id = ?", in.ProviderID)
+	q = db.Select("id", "type", "owner_admin_id", "traffic_limited").Where("id = ?", in.ProviderID)
 	if in.OwnerID != 0 {
 		q = q.Where("owner_admin_id = ?", in.OwnerID)
 	}
@@ -73,13 +76,13 @@ func independentIPv6Target(db *gorm.DB, in IndependentIPv6Request, lock bool) (p
 	return node, vm, nil
 }
 
-func (s *TaskService) QueueIndependentIPv6(ctx context.Context, db *gorm.DB, in IndependentIPv6Request) (job adminModel.Task, created bool, err error) {
+func QueueIndependentIPv6(ctx context.Context, db *gorm.DB, in IndependentIPv6Request) (job adminModel.Task, created bool, err error) {
 	var isolation []*sql.TxOptions
 	if db.Dialector.Name() == "mysql" {
 		isolation = append(isolation, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.EnsureTaskPoolAcceptingInTx(tx); err != nil {
+		if err := taskgate.EnsureAcceptingInTx(tx); err != nil {
 			return err
 		}
 		node, vm, err := independentIPv6Target(tx, in, true)
