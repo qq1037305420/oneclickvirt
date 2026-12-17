@@ -8,12 +8,26 @@ export const checkSystemInit = () => {
   })
 }
 
+// Setup includes schema migrations and seed data over potentially remote PostgreSQL.
+const initRequestTimeout = 120_000
+const databaseTestTimeout = 35_000
+
+export const testInitDatabase = (data) => {
+  return request({
+    url: '/v1/public/test-db-connection',
+    method: 'post',
+    data,
+    timeout: databaseTestTimeout
+  })
+}
+
 // 初始化系统
 export const initSystem = (data) => {
   return request({
     url: '/v1/public/init',
     method: 'post',
-    data
+    data,
+    timeout: initRequestTimeout
   })
 }
 

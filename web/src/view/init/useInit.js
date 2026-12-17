@@ -2,8 +2,8 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { post, get } from '@/utils/request'
-import { checkSystemInit, getInitProgress } from '@/api/init'
+import { get } from '@/utils/request'
+import { checkSystemInit, getInitProgress, initSystem, testInitDatabase } from '@/api/init'
 import { containsUnsafeUsernameContent } from '@/utils/validate'
 import { resetInitCache } from '@/router/guards'
 import { getInitErrorMessage } from './initError'
@@ -388,7 +388,7 @@ export default function useInit() {
         password: databaseForm.password
       }
       
-      const response = await post('/v1/public/test-db-connection', testData)
+      const response = await testInitDatabase(testData)
       // A slow probe belongs to its request snapshot, not a newly edited form.
       if (!databaseRequestMatches(databaseForm, testData)) return
       
@@ -416,7 +416,6 @@ export default function useInit() {
       }
     } catch (error) {
       if (testData && !databaseRequestMatches(databaseForm, testData)) return
-      console.error(t('init.messages.dbTestFailed') + ':', error)
       connectionTestResult.value = {
         success: false,
         message: '❌ ' + (error.response?.data?.msg || error.message || t('init.messages.dbTestFailed'))
@@ -447,7 +446,7 @@ export default function useInit() {
         database: databaseForm
       }
 
-      const response = await post('/v1/public/init', requestData)
+      const response = await initSystem(requestData)
 
       if (response.code === 200) {
         // 切换到进度面板
@@ -461,7 +460,6 @@ export default function useInit() {
         startPolling()
       }
     } catch (error) {
-      console.error(t('init.messages.initFailed') + ':', error)
       ElMessage.error(getInitErrorMessage(error, t('init.messages.initRetry')))
       loading.value = false
       startPolling()
