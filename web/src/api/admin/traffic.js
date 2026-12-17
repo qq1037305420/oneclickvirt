@@ -90,3 +90,15 @@ export const clearUserTrafficRecords = (userId) => {
     method: 'delete'
   })
 }
+
+export const getAdminInstanceTraffic = (params) => request({
+  url: '/v1/admin/traffic/instances',
+  method: 'get',
+  params
+})
+
+export const updateAdminInstanceTrafficQuota = (id, limitMB) => request({
+  url: `/v1/admin/traffic/instances/${id}`,
+  method: 'put',
+  data: { limitMB }
+})

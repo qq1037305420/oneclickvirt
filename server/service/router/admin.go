@@ -182,6 +182,8 @@ func InitAdminRouter(Router *gin.RouterGroup) {
 		// 流量管理API
 		adminTrafficAPI := &traffic.AdminTrafficAPI{}
 		NormalAdminGroup.GET("/traffic/overview", adminTrafficAPI.GetSystemTrafficOverview)
+		NormalAdminGroup.GET("/traffic/instances", adminTrafficAPI.ListInstanceTraffic)
+		NormalAdminGroup.PUT("/traffic/instances/:id", adminTrafficAPI.UpdateInstanceTrafficQuota)
 		NormalAdminGroup.GET("/traffic/provider/:providerId", adminTrafficAPI.GetProviderTrafficStats)
 		NormalAdminGroup.GET("/traffic/user/:userId", adminTrafficAPI.GetUserTrafficStats)
 		NormalAdminGroup.GET("/traffic/users/rank", adminTrafficAPI.GetAllUsersTrafficRank)

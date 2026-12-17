@@ -29,6 +29,9 @@ func TestAdminRouteContract(t *testing.T) {
 	}
 
 	required := []string{
+		"GET /api/v1/admin/traffic/instances",
+		"PUT /api/v1/admin/traffic/instances/:id",
+		"POST /api/v1/admin/traffic/manage",
 		"PUT /api/v1/admin/instances/:id/alias",
 		"GET /api/v1/admin/system/check-updates",
 		"GET /api/v1/admin/system/rollback-versions",
