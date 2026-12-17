@@ -1,0 +1,65 @@
+name: Publish verified Provision preview
+on:
+  push:
+    branches:
+      - publish/provision-preview-203f58f
+    paths:
+      - .github/workflows/publish-provision-preview-203f58f.yml
+permissions: {}
+concurrency: provision-preview-203f58f
+jobs:
+  publish:
+    if: github.repository == 'qq1037305420/oneclickvirt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: qq1037305420/oneclickvirt
+      SHA: 203f58f62b88386e977b4ef182ae89abe67daffe
+      RUN: '49969182525'
+      ARTIFACT: '17078113116'
+      DIGEST: 614c1ea48a8492455ac0c3d616df6f91d7b6990d49b2e2ebe4832c81af899b67
+      TAG: provision-preview-20261217
+    steps:
+      - name: Verify and retrieve the successful main build
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$RUN" | jq -e --arg sha "$SHA" '
+            .head_sha == $sha and .head_branch == "main" and .conclusion == "success"
+          ' >/dev/null
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT" | jq -e --arg sha "$SHA" --arg digest "sha256:$DIGEST" --argjson run "$RUN" '
+            .name == "oneclickvirt-provision-linux-amd64-and-mofang" and .expired == false
+            and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha
+          ' >/dev/null
+          mkdir -p "$RUNNER_TEMP/provision-release"
+          cd "$RUNNER_TEMP/provision-release"
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$DIGEST" | sha256sum --strict --check
+          controller="oneclickvirt-linux-amd64-${SHA:0:12}.tar.gz"
+          mofang="mofang-oneclickvirt-${SHA:0:12}.zip"
+          diff -u <(printf '%s\n' "$controller" "$mofang" SHA256SUMS | sort) <(unzip -Z1 artifact.zip | sort)
+          unzip -q artifact.zip "$controller" "$mofang" SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          tar -xOzf "$controller" oneclickvirt/BUILD-INFO | grep -F "commit=$SHA"
+          unzip -p "$mofang" oneclickvirt/BUILD-INFO | grep -Fx "commit=$SHA"
+      - name: Publish verified files as a GitHub prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/provision-release"
+          controller="oneclickvirt-linux-amd64-${SHA:0:12}.tar.gz"
+          mofang="mofang-oneclickvirt-${SHA:0:12}.zip"
+          cat > notes.md <<'EOF'
+          Preview build from main after syncing upstream. Includes the Linux amd64 controller with embedded admin UI, the matching Magic Finance (Mofang) PHP module, and SHA-256 checksums.
+
+          To try it, extract the controller archive, enter the oneclickvirt directory, and run ./oneclickvirt. Use a clean test database and configure the Mofang server Hash field with the Provision API token. No database is bundled.
+
+          The Provision package workflow passed for this commit. Real-node and Mofang end-to-end testing is still pending.
+          EOF
+          gh release create "$TAG" --repo "$REPO" --target "$SHA" --title "OneClickVirt Provision Preview (2026-12-17)" \
+            --notes-file notes.md --draft --prerelease --latest=false "$controller" "$mofang" SHA256SUMS
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false
