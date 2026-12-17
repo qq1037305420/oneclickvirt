@@ -7,17 +7,17 @@ import (
 	"oneclickvirt/global"
 	monitoringModel "oneclickvirt/model/monitoring"
 	providerModel "oneclickvirt/model/provider"
-	agentLifecycle "oneclickvirt/service/agent"
 	trafficMonitor "oneclickvirt/service/admin/traffic_monitor"
+	agentLifecycle "oneclickvirt/service/agent"
 
 	"go.uber.org/zap"
 )
 
 type postCreateMonitoringStatus struct {
-	TrafficEnabled   bool
-	TrafficMethod    string
-	PmacctExpected   bool
-	PmacctReady      bool
+	TrafficEnabled    bool
+	TrafficMethod     string
+	PmacctExpected    bool
+	PmacctReady       bool
 	AgentMonitorReady bool
 }
 
@@ -123,41 +123,7 @@ func (s *Service) ensurePostCreateAgentMonitor(ctx context.Context, instanceID, 
 			zap.Int64("agentSideMonitorId", agentMonitor.AgentMonitorID),
 			zap.String("reason", reason))
 	}
-
-	if status.TrafficEnabled && status.TrafficMethod == "agent" {
-		config, err := agentLifecycle.GetMonitoringConfig(global.APP_DB.WithContext(ctx), providerID)
-		if err != nil {
-			global.APP_LOG.Warn("获取Agent监控配置失败，跳过创建后即时流量同步",
-				zap.Uint("instanceId", instanceID),
-				zap.Uint("providerId", providerID),
-				zap.String("reason", reason),
-				zap.Error(err))
-			return
-		}
-		if config.MonitoringMode != "agent" || !config.AgentInstalled {
-			global.APP_LOG.Debug("Agent监控未部署，跳过创建后即时流量同步",
-				zap.Uint("instanceId", instanceID),
-				zap.Uint("providerId", providerID),
-				zap.String("reason", reason),
-				zap.Bool("agentInstalled", config.AgentInstalled),
-				zap.String("monitoringMode", config.MonitoringMode))
-			return
-		}
-
-		syncCtx, syncCancel := context.WithTimeout(ctx, 90*time.Second)
-		err = agentLifecycle.NewSyncService(syncCtx, global.APP_DB).SyncProviderTraffic(providerID, config)
-		syncCancel()
-		if err != nil {
-			global.APP_LOG.Warn("创建后即时Agent流量同步失败，等待调度器后续同步",
-				zap.Uint("instanceId", instanceID),
-				zap.Uint("providerId", providerID),
-				zap.String("reason", reason),
-				zap.Error(err))
-			return
-		}
-		global.APP_LOG.Debug("创建后即时Agent流量同步完成",
-			zap.Uint("instanceId", instanceID),
-			zap.Uint("providerId", providerID),
-			zap.String("reason", reason))
-	}
+	// Registration starts node-side counting immediately. Importing samples
+	// from the entire provider belongs to the bounded traffic scheduler;
+	// neither a slow node nor an in-flight provider sync should delay delivery.
 }

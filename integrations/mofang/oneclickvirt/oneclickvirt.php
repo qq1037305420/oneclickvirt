@@ -168,7 +168,7 @@ function oneclickvirt_message($response, $fallback)
         'PORT_QUOTA'=>'手动端口规则已达套餐上限。',
         'PORT_OPERATION'=>'节点暂未接受端口操作，请稍后刷新规则确认。',
         'INSTANCE_NOT_READY'=>'实例尚未就绪，请稍后重试。',
-        'METERING_DISABLED'=>'节点未启用流量计量，无法设置实例流量上限。',
+        'METERING_DISABLED'=>'节点未启用流量计量。请先在节点启用计量，或在确实不设限时把商品流量填 0 再重试。',
         'PROVIDER_REJECTED'=>'节点不支持当前实例配置，请检查镜像、规格和网络。',
         'PROVISION_UNAVAILABLE'=>'请求未确认，请用同一订单重试，不要重复开通。',
         'PROVISION_ERROR'=>'主控暂时无法处理请求，请在 OneClickVirt 后台查看任务。',
@@ -350,6 +350,19 @@ function oneclickvirt_live($result)
         (int) ($result['data']['instanceId'] ?? 0) > 0 && !empty($result['data']['instance']);
 }
 
+function oneclickvirt_activationIssue($issue)
+{
+    $messages = [
+        'not-running' => '实例已创建，但尚未运行，订单暂未激活。',
+        'access-denied' => '实例已创建，但魔方无权读取实例凭据，请检查服务器账号权限。',
+        'access-unavailable' => '实例已创建，但暂时无法读取实例凭据，稍后会重试。',
+        'credentials-missing' => '实例已创建，但未返回有效的登录密码，订单暂未激活。',
+        'order-changed' => '魔方订单或服务器绑定已变化，未写入实例资料。',
+        'save-failed' => '实例已创建，但魔方暂时无法保存实例资料，稍后会重试。',
+    ];
+    return oneclickvirt_reply(false, $messages[$issue]) + ['activationIssue' => $issue];
+}
+
 function oneclickvirt_syncResult($params, $res)
 {
     if (!oneclickvirt_live($res)) {
@@ -359,23 +372,55 @@ function oneclickvirt_syncResult($params, $res)
     }
     $instance = $res['data']['instance'];
     $id = (int) $res['data']['instanceId'];
-    $detail = oneclickvirt_request($params, 'GET', '/api/v1/provisions/' . $res['data']['provisionId'] . '/access');
-    if (!oneclickvirt_ok($detail)) {
-        return oneclickvirt_reply(false, '实例详情暂不可用，请稍后同步。');
+    $hostId = (int) ($params['hostid'] ?? 0);
+    $serverId = oneclickvirt_serverId($params);
+    $ref = oneclickvirt_reference($params);
+    if ($ref === null || ($res['data']['externalRef'] ?? '') !== $ref || (int) ($instance['id'] ?? 0) !== $id) {
+        return oneclickvirt_activationIssue('order-changed');
     }
-    $fields = [
-        'dcimid' => $id, 'username' => (string) ($instance['username'] ?? ''),
-        'dedicatedip' => ($instance['publicIP'] ?? '') ?: ($instance['privateIP'] ?? ''),
-        'assignedips' => (string) ($instance['publicIPv6'] ?? ''), 'port' => (int) ($instance['sshPort'] ?? 0),
-    ];
-    if (!empty($detail['data']['password'])) {
-        // 使用平台实际生效的密码，不用节点 exec 写密，也不把密码放进 URL。
-        $fields['password'] = cmf_encrypt($detail['data']['password']);
-    }
-    $hostId = (int) $params['hostid'];
-    Db::name('host')->where('id', $hostId)->update($fields);
-    if (($instance['status'] ?? '') === 'running') {
-        Db::name('host')->where('id', $hostId)->where('domainstatus', 'Pending')->update(['domainstatus' => 'Active']);
+    try {
+        $row = Db::name('host')->where('id', $hostId)->where('serverid', $serverId)
+            ->field('domainstatus')->find();
+        $state = $row['domainstatus'] ?? '';
+        if (!in_array($state, ['Pending', 'Active', 'Suspended'], true)) {
+            return oneclickvirt_activationIssue('order-changed');
+        }
+        if ($state === 'Pending' && ($instance['status'] ?? '') !== 'running') {
+            return oneclickvirt_activationIssue('not-running');
+        }
+
+        $detail = oneclickvirt_request($params, 'GET', '/api/v1/provisions/' . $res['data']['provisionId'] . '/access');
+        if (!oneclickvirt_ok($detail)) {
+            return oneclickvirt_activationIssue(in_array((int) ($detail['code'] ?? 0), [401, 403], true)
+                ? 'access-denied' : 'access-unavailable');
+        }
+        $password = $detail['data']['password'] ?? null;
+        if (!is_string($password) || $password === '') {
+            return oneclickvirt_activationIssue('credentials-missing');
+        }
+        $fields = [
+            'dcimid' => $id, 'username' => (string) ($instance['username'] ?? ''),
+            'dedicatedip' => ($instance['publicIP'] ?? '') ?: ($instance['privateIP'] ?? ''),
+            'assignedips' => (string) ($instance['publicIPv6'] ?? ''), 'port' => (int) ($instance['sshPort'] ?? 0),
+            'password' => cmf_encrypt($password),
+        ];
+        if (!is_string($fields['password']) || $fields['password'] === '') {
+            return oneclickvirt_activationIssue('save-failed');
+        }
+        if ($state === 'Pending') {
+            // Write the encrypted credential and activation in a single guarded update.
+            $fields['domainstatus'] = 'Active';
+        }
+        $updated = Db::name('host')->where('id', $hostId)->where('serverid', $serverId)
+            ->where('domainstatus', $state)->update($fields);
+        if ($updated === false) {
+            return oneclickvirt_activationIssue('save-failed');
+        }
+        if ($state === 'Pending' && !$updated) {
+            return oneclickvirt_activationIssue('order-changed');
+        }
+    } catch (\Exception $e) {
+        return oneclickvirt_activationIssue('save-failed');
     }
     return oneclickvirt_reply(true, '实例信息已同步。');
 }
@@ -418,6 +463,34 @@ function oneclickvirt_noteTerminalFailure($row, $res)
     $host->update(['domainstatus' => 'Pending', 'notes' => $next]);
 }
 
+function oneclickvirt_noteActivationIssue($row, $result)
+{
+    if (!isset($result['activationIssue']) || $result['activationIssue'] === 'order-changed') {
+        return;
+    }
+    // Use fixed local text only, never raw API bodies, URLs, or credentials.
+    $marker = '[OneClickVirt 交付] ';
+    $message = $marker . oneclickvirt_activationIssue($result['activationIssue'])['msg'];
+    $prior = $row['notes'] ?? null;
+    $lines = explode("\n", (string) $prior);
+    $lines = array_filter($lines, function ($line) use ($marker) {
+        return strpos($line, $marker) !== 0;
+    });
+    $next = rtrim(implode("\n", $lines));
+    $next = ($next === '' ? '' : $next . "\n") . $message;
+    if ($next === $prior) {
+        return;
+    }
+    $host = Db::name('host')->where('id', (int) $row['hostid'])
+        ->where('serverid', (int) $row['serverid'])->where('domainstatus', 'Pending');
+    if ($prior === null) {
+        $host->whereNull('notes');
+    } else {
+        $host->where('notes', '=', $prior);
+    }
+    $host->update(['notes' => $next]);
+}
+
 function oneclickvirt_FiveMinuteCron()
 {
     // Cursor paging prevents the first pending orders from starving the rest.
@@ -438,7 +511,7 @@ function oneclickvirt_FiveMinuteCron()
                 $row['server_password'] = aesPasswordDecode($row['server_password']);
                 $res = oneclickvirt_provision($row);
                 if (oneclickvirt_live($res)) {
-                    oneclickvirt_syncResult($row, $res);
+                    oneclickvirt_noteActivationIssue($row, oneclickvirt_syncResult($row, $res));
                 } else {
                     oneclickvirt_noteTerminalFailure($row, $res);
                 }

@@ -478,7 +478,12 @@ func (s *TaskService) resetTask_DeleteOldInstance(ctx context.Context, task *adm
 
 	providerApiService := &provider2.ProviderApiService{}
 
-	if err := trafficfinal.Collect(ctx, resetCtx.OldInstanceID); err != nil {
+	// The old guest will be destroyed, so apply the same narrow missing
+	// Agent counter exception as normal deletion.
+	if err := trafficfinal.CollectForDeletion(ctx, resetCtx.OldInstanceID); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := s.recordLifecyclePhase(ctx, task.ID, "delete_started"); err != nil {

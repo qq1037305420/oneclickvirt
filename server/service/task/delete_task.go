@@ -102,6 +102,20 @@ func (s *TaskService) executeDeleteInstanceTask(ctx context.Context, task *admin
 	}
 	var lastErr error
 
+	if taskReq.ExpiryDeletion {
+		var fresh providerModel.Instance
+		if err := global.APP_DB.WithContext(ctx).First(&fresh, instance.ID).Error; err != nil {
+			return err
+		}
+		eligible, err := expiryDeletionEligible(global.APP_DB.WithContext(ctx), fresh, taskReq.ProviderId, time.Now())
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return fmt.Errorf("实例已续期或节点到期策略已变化，跳过自动删除")
+		}
+	}
+
 	if err := s.recordLifecyclePhase(ctx, task.ID, "delete_started"); err != nil {
 		return err
 	}

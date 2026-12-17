@@ -302,10 +302,48 @@ namespace {
         'a failed task must still be noted even after early dcimid binding');
     $completed = $live;
     $completed['data']['externalRef'] = 'mofang:3:841';
+    $stopped = $completed;
+    $stopped['data']['instance']['status'] = 'stopped';
+    Client::$responses = [];
+    $problem = oneclickvirt_syncResult($params, $stopped);
+    check($problem['activationIssue'] === 'not-running' && Client::$responses === [],
+        'a stopped pending instance should not fetch credentials or activate');
+    $noteRow = $params + ['notes' => \think\Db::$hostRows[841]['notes']];
+    oneclickvirt_noteActivationIssue($noteRow, $problem);
+    $notes = \think\Db::$hostRows[841]['notes'];
+    check(strpos($notes, '尚未运行') !== false && strpos($notes, '开通失败') !== false,
+        'delivery note erased earlier operator or task notes');
+    $noteRow['notes'] = $notes;
+    $before = \think\Db::$updates;
+    oneclickvirt_noteActivationIssue($noteRow, $problem);
+    check(\think\Db::$updates === $before, 'duplicate delivery note was written');
+    Client::$responses = [['code'=>403, 'msg'=>'never-copy-this-upstream-body']];
+    $problem = oneclickvirt_syncResult($params, $completed);
+    check($problem['activationIssue'] === 'access-denied' && strpos($problem['msg'], 'never-copy') === false,
+        'credential error lost its safe diagnosis or exposed the upstream body');
+    oneclickvirt_noteActivationIssue($noteRow, $problem);
+    $notes = \think\Db::$hostRows[841]['notes'];
+    check(strpos($notes, '无权读取') !== false && strpos($notes, 'never-copy') === false &&
+        substr_count($notes, '[OneClickVirt 交付]') === 1 && strpos($notes, '开通失败') !== false,
+        'delivery note should replace only its own prior message and contain no upstream data');
+    Client::$responses = [['code'=>200, 'data'=>['password'=>'']]];
+    $problem = oneclickvirt_syncResult($params, $completed);
+    check($problem['activationIssue'] === 'credentials-missing' &&
+        \think\Db::$hostRows[841]['domainstatus'] === 'Pending' &&
+        \think\Db::$hostRows[841]['password'] === '',
+        'an empty credential must not activate the order');
+    Client::$responses = [];
+    $foreign = $completed;
+    $foreign['data']['externalRef'] = 'mofang:3:999';
+    check(oneclickvirt_syncResult($params, $foreign)['activationIssue'] === 'order-changed',
+        'an unrelated result must not write credentials to this order');
+    $before = \think\Db::$updates;
     Client::$responses = [$completed, ['code'=>200,'data'=>['password'=>'fixture-final-password']]];
     check(oneclickvirt_Sync($params)['status'] === 'success' &&
-        \think\Db::$hostRows[841]['domainstatus'] === 'Active',
-        'successful order must still activate after early binding');
+        \think\Db::$hostRows[841]['domainstatus'] === 'Active' &&
+        \think\Db::$hostRows[841]['password'] === cmf_encrypt('fixture-final-password') &&
+        \think\Db::$updates === $before + 1,
+        'successful order must save encrypted credentials and activate in the same update');
     \think\Db::$hostRows[841] = ['serverid'=>3,'dcimid'=>null,'domainstatus'=>'Pending'];
     $pendingData['data']['externalRef'] = 'mofang:3:999';
     Client::$responses = [$pendingData];

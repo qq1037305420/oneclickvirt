@@ -12,10 +12,10 @@ import (
 	providerModel "oneclickvirt/model/provider"
 	userModel "oneclickvirt/model/user"
 
-	traffic_monitor "oneclickvirt/service/admin/traffic_monitor"
 	"oneclickvirt/service/cache"
 	domainService "oneclickvirt/service/domain"
 	"oneclickvirt/service/resources"
+	"oneclickvirt/service/task"
 	"oneclickvirt/service/taskgate"
 
 	"go.uber.org/zap"
@@ -351,102 +351,26 @@ func (s *InstanceCleanupService) CleanupExpiredInstances() error {
 
 // cleanupSingleExpiredInstance 清理单个过期实例
 func (s *InstanceCleanupService) cleanupSingleExpiredInstance(instance *providerModel.Instance, providerMap map[uint]providerModel.Provider) error {
-	if provider, ok := providerMap[instance.ProviderID]; ok {
-		switch provider.InstanceExpiryAction {
-		case providerModel.InstanceExpiryActionFreeze:
-			return s.freezeExpiredInstance(instance)
-		case providerModel.InstanceExpiryActionStop:
-			return s.stopExpiredInstance(instance)
-		case providerModel.InstanceExpiryActionExtend:
-			return s.extendExpiredInstance(instance, provider.InstanceExpiryExtendDays)
-		}
+	provider, ok := providerMap[instance.ProviderID]
+	if !ok {
+		return fmt.Errorf("无法确认到期策略：节点 %d 不可用", instance.ProviderID)
 	}
-
-	domainSvc := &domainService.Service{}
-	instanceDomains, domainErr := domainSvc.GetInstanceDomains(instance.ID)
-	if domainErr != nil {
-		global.APP_LOG.Warn("清理过期实例时查询域名绑定失败，继续清理实例",
-			zap.Uint("instanceId", instance.ID),
-			zap.Error(domainErr))
-	}
-
-	// 第一步：在事务外清理 pmacct 数据（可能包含SSH命令，不应在事务内）
-	trafficMonitorManager := traffic_monitor.GetManager()
-	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer deleteCancel()
-	if err := trafficMonitorManager.DetachMonitor(deleteCtx, instance.ID); err != nil {
-		global.APP_LOG.Warn("清理过期实例pmacct数据失败",
-			zap.Uint("instanceId", instance.ID),
-			zap.Error(err))
-		// 不返回错误，继续清理数据库记录
-	}
-
-	// 第二步：在短事务内完成数据库操作
-	if err := global.APP_DB.Transaction(func(tx *gorm.DB) error {
-		// 1. 标记实例为删除中
-		if err := tx.Model(instance).Updates(map[string]interface{}{
-			"status":     "deleting",
-			"updated_at": time.Now(),
-		}).Error; err != nil {
-			return err
+	switch provider.InstanceExpiryAction {
+	case providerModel.InstanceExpiryActionFreeze:
+		return s.freezeExpiredInstance(instance)
+	case providerModel.InstanceExpiryActionStop:
+		return s.stopExpiredInstance(instance)
+	case providerModel.InstanceExpiryActionExtend:
+		return s.extendExpiredInstance(instance, provider.InstanceExpiryExtendDays)
+	case providerModel.InstanceExpiryActionDelete, "":
+		queued, err := task.GetTaskService().QueueExpiredInstanceDeletion(context.Background(), global.APP_DB, instance.ID, instance.ProviderID)
+		if err == nil && queued && global.APP_SCHEDULER != nil {
+			global.APP_SCHEDULER.TriggerTaskProcessing()
 		}
-
-		// 2. 清理实例相关资源
-		global.APP_LOG.Debug("清理过期实例资源",
-			zap.Uint("instanceId", instance.ID))
-
-		// 删除实例的端口映射（在事务内）
-		portMappingService := resources.PortMappingService{}
-		if err := portMappingService.DeleteInstancePortMappingsInTx(tx, instance.ID); err != nil {
-			global.APP_LOG.Warn("删除过期实例端口映射失败",
-				zap.Uint("instanceId", instance.ID),
-				zap.Error(err))
-			// 不返回错误，继续其他清理操作
-		} else {
-			global.APP_LOG.Debug("成功删除过期实例端口映射",
-				zap.Uint("instanceId", instance.ID))
-		}
-
-		// 保存需要用于日志的字段
-		instanceID := instance.ID
-		instanceName := instance.Name
-		instanceExpiresAt := instance.ExpiresAt
-		instanceProviderID := instance.ProviderID
-
-		// 从预加载的map获取Provider信息并更新使用配额
-		if provider, ok := providerMap[instanceProviderID]; ok {
-			if provider.UsedQuota > 0 {
-				newUsedQuota := provider.UsedQuota - 1
-				if err := tx.Model(&providerModel.Provider{}).
-					Where("id = ?", instanceProviderID).
-					Update("used_quota", newUsedQuota).Error; err != nil {
-					global.APP_LOG.Error("更新Provider配额失败", zap.Error(err))
-				}
-			}
-		}
-
-		// 3. 删除实例域名绑定记录
-		if err := domainSvc.DeleteInstanceDomainsInTx(tx, instanceID); err != nil {
-			return err
-		}
-
-		// 4. 软删除实例记录（使用GORM的软删除）
-		if err := tx.Delete(instance).Error; err != nil {
-			return err
-		}
-
-		global.APP_LOG.Debug("成功清理过期实例",
-			zap.Uint("instanceId", instanceID),
-			zap.String("instanceName", instanceName),
-			zap.Timep("expiredAt", instanceExpiresAt))
-
-		return nil
-	}); err != nil {
 		return err
+	default:
+		return fmt.Errorf("无法识别到期策略：%q", provider.InstanceExpiryAction)
 	}
-
-	domainSvc.RemoveDomainProxies(instanceDomains)
-	return nil
 }
 
 func (s *InstanceCleanupService) freezeExpiredInstance(instance *providerModel.Instance) error {

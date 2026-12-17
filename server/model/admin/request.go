@@ -708,6 +708,7 @@ type DeleteInstanceTaskRequest struct {
 	InstanceId     uint `json:"instanceId"`
 	ProviderId     uint `json:"providerId"`
 	AdminOperation bool `json:"adminOperation,omitempty"` // 是否为管理员操作
+	ExpiryDeletion bool `json:"expiryDeletion,omitempty"`
 }
 
 // ResetPasswordTaskRequest 重置密码任务数据结构
