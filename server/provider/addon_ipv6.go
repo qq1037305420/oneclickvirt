@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -120,35 +119,32 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 		}
 		if _, err := run(ctx, cli+" config device add "+guest+" "+addonDevice+
 			" nic nictype=routed name="+nic+" parent="+parent+
-			" ipv6.address="+address.String()+" ipv6.gateway=auto"); err != nil {
+			" ipv6.address="+address.String()+" ipv4.gateway=none ipv6.gateway=none"); err != nil {
 			return errors.New("节点未确认 IPv6 网卡挂载，地址已保留")
 		}
 		now, err := inspect()
 		if err != nil || !matches(now[addonDevice]) {
 			return errors.New("节点未确认 IPv6 网卡配置，地址已保留")
 		}
+		cur = now[addonDevice]
 	}
-	// Verify the guest actually has the address and a usable route with
-	// that source. Config/device output alone is not evidence of attachment.
-	for n := 0; n < 5; n++ {
-		out, err := run(ctx, cli+" exec "+guest+" -- ip -j -6 addr show dev "+nic+" scope global")
-		var links []struct {
-			AddrInfo []struct {
-				Local string
-				Flags []string
-			} `json:"addr_info"`
+	gateway := netip.MustParseAddr("fe80::1")
+	if rawGateway := cur["ipv6.host_address"]; rawGateway != "" {
+		var err error
+		gateway, err = netip.ParseAddr(rawGateway)
+		if err != nil || !gateway.IsLinkLocalUnicast() || gateway.Zone() != "" {
+			return errors.New("节点独立 IPv6 网关无效，地址已保留")
 		}
-		if err == nil && json.Unmarshal([]byte(out), &links) == nil {
-			for _, link := range links {
-				for _, info := range link.AddrInfo {
-					ip, err := netip.ParseAddr(info.Local)
-					if err == nil && ip == address && !containsIPv6Flag(info.Flags, "tentative") && !containsIPv6Flag(info.Flags, "dadfailed") {
-						if _, err := run(ctx, cli+" exec "+guest+" -- ip -6 route get 2606:4700:4700::1111 from "+address.String()+" oif "+nic); err == nil {
-							return nil
-						}
-					}
-				}
-			}
+	}
+	execGuest := cli + " exec " + guest + " -- "
+	// LXD's live NIC attach moves the interface, but does not apply liblxc's
+	// cold-boot address or gateway configuration. Apply and persist our own.
+	if err := installIndependentIPv6(ctx, cli+" exec -T "+guest+" -- ", nic, address, gateway, run); err != nil {
+		return err
+	}
+	for n := 0; n < 5; n++ {
+		if verifyIndependentIPv6(ctx, execGuest, nic, address, gateway, run) {
+			return nil
 		}
 		if n < 4 {
 			select {
@@ -158,7 +154,48 @@ func AttachLXCIndependentIPv6(ctx context.Context, cli, guest, raw string, run i
 			}
 		}
 	}
-	return fmt.Errorf("容器未确认独立 IPv6 地址和路由，地址已保留")
+	return errors.New("容器未确认独立 IPv6 地址和路由，地址已保留")
+}
+
+func verifyIndependentIPv6(ctx context.Context, execGuest, nic string, addr, gateway netip.Addr, run ipv6Command) bool {
+	out, err := run(ctx, execGuest+"ip -j -6 addr show dev "+nic+" scope global")
+	var links []struct {
+		IfName   string `json:"ifname"`
+		AddrInfo []struct {
+			Local     string   `json:"local"`
+			PrefixLen int      `json:"prefixlen"`
+			Tentative bool     `json:"tentative"`
+			DADFailed bool     `json:"dadfailed"`
+			Flags     []string `json:"flags"`
+		} `json:"addr_info"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &links) != nil {
+		return false
+	}
+	for _, link := range links {
+		if link.IfName != nic {
+			continue
+		}
+		for _, info := range link.AddrInfo {
+			actual, err := netip.ParseAddr(info.Local)
+			if err != nil || actual != addr || info.PrefixLen != 128 || info.Tentative || info.DADFailed ||
+				containsIPv6Flag(info.Flags, "tentative") || containsIPv6Flag(info.Flags, "dadfailed") {
+				continue
+			}
+			// Do not force oif: that could hide a wrong normal route on eth0.
+			out, err := run(ctx, execGuest+"ip -j -6 route get 2606:4700:4700::1111 from "+addr.String())
+			var routes []struct {
+				Dev     string `json:"dev"`
+				Gateway string `json:"gateway"`
+			}
+			if err != nil || json.Unmarshal([]byte(out), &routes) != nil || len(routes) != 1 {
+				return false
+			}
+			actualGateway, err := netip.ParseAddr(routes[0].Gateway)
+			return err == nil && routes[0].Dev == nic && actualGateway == gateway
+		}
+	}
+	return false
 }
 
 func containsIPv6Flag(flags []string, flag string) bool {
