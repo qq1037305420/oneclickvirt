@@ -62,7 +62,7 @@ jobs:
         GOPROXY: https://proxy.golang.org|direct
       run: |
         cd server
-        go test -count=1 -race -shuffle=on -timeout=2m -tags=dbintegration -v ./utils/dbconnect ./service/agent -run '^TestPostgreSQL'
+        go test -count=1 -race -shuffle=on -timeout=2m -tags=dbintegration -v ./utils/dbconnect ./service/agent ./api/v1/traffic -run '^TestPostgreSQL'
 'on':
   workflow_call:
   push:

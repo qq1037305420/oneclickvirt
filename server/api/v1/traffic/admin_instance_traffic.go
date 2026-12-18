@@ -60,7 +60,7 @@ func (api *AdminTrafficAPI) ListInstanceTraffic(c *gin.Context) {
 		req.PageSize = 20
 	}
 	db := global.APP_DB.WithContext(c.Request.Context())
-	q := db.Table("instances i").Joins("JOIN providers p ON p.id = i.provider_id AND p.deleted_at IS NULL").Where("i.deleted_at IS NULL")
+	q := db.Table("instances i").Joins("JOIN providers p ON p.id = i.provider_id").Where("i.deleted_at IS NULL")
 	if owner := middleware.GetOwnerAdminID(c); owner != 0 {
 		q = q.Where("p.owner_admin_id = ?", owner)
 	}

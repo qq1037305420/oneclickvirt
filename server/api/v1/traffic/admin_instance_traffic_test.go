@@ -28,17 +28,34 @@ func TestAdminTrafficEditsOnlyAuthorizedInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = pool.Close() })
+	testAdminInstanceTraffic(t, db)
+}
+
+func testAdminInstanceTraffic(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	oldDB := global.APP_DB
 	global.APP_DB = db
-	t.Cleanup(func() { global.APP_DB = oldDB; _ = pool.Close() })
+	t.Cleanup(func() { global.APP_DB = oldDB })
+	if err := db.AutoMigrate(&provider.Provider{}); err != nil {
+		t.Fatal(err)
+	}
+	// These index names are shared by both models. SQLite and PostgreSQL
+	// require names to be unique across tables; the indexes aren't needed here.
+	for _, name := range []string{"idx_frozen", "idx_status"} {
+		if err := db.Migrator().DropIndex(&provider.Provider{}, name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := db.AutoMigrate(&provider.Instance{}, &monitoring.PmacctTrafficRecord{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, query := range []string{
-		`CREATE TABLE providers (id INTEGER PRIMARY KEY, owner_admin_id INT, name TEXT, max_traffic INT, enable_traffic_control BOOLEAN, traffic_limited BOOLEAN, traffic_count_mode TEXT, traffic_multiplier REAL, traffic_reset_day INT, deleted_at DATETIME)`,
-		`INSERT INTO providers (id,owner_admin_id,name,max_traffic,enable_traffic_control,traffic_limited,traffic_count_mode,traffic_multiplier,traffic_reset_day) VALUES (1,7,'own-node',1000,true,true,'both',1,5),(2,8,'other-node',2000,true,false,'both',1,1),(3,7,'off-node',3000,false,false,'both',1,1)`,
+	for _, node := range []provider.Provider{
+		{ID: 1, UUID: "test-node-1", Type: "lxd", OwnerAdminID: 7, Name: "own-node", MaxTraffic: 1000, EnableTrafficControl: true, TrafficLimited: true},
+		{ID: 2, UUID: "test-node-2", Type: "lxd", OwnerAdminID: 8, Name: "other-node", MaxTraffic: 2000, EnableTrafficControl: true},
+		{ID: 3, UUID: "test-node-3", Type: "lxd", OwnerAdminID: 7, Name: "off-node", MaxTraffic: 3000},
 	} {
-		if err := db.Exec(query).Error; err != nil {
+		if err := db.Create(&node).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -50,6 +67,15 @@ func TestAdminTrafficEditsOnlyAuthorizedInstance(t *testing.T) {
 		if err := db.Create(&instance).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := db.Create(&provider.Instance{ID: 4, ProviderID: 1, Name: "owned-deleted"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&provider.Instance{}, 4).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&provider.Instance{ID: 5, ProviderID: 1, Name: "own-unfiltered"}).Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := db.Create(&monitoring.PmacctTrafficRecord{InstanceID: 1, ProviderID: 1, Timestamp: time.Now().Add(-time.Minute), RxBytes: 2 << 20, TxBytes: 3 << 20}).Error; err != nil {
 		t.Fatal(err)
@@ -85,6 +111,13 @@ func TestAdminTrafficEditsOnlyAuthorizedInstance(t *testing.T) {
 		t.Fatalf("unexpected list: %+v", result)
 	}
 	row := result.Data.List[0]
+	unfiltered := req(7, "normal_admin", http.MethodGet, "/traffic/instances?page=2&pageSize=2", "")
+	if err := json.Unmarshal(unfiltered.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if unfiltered.Code != 200 || result.Data.Total != 3 || len(result.Data.List) != 1 || result.Data.List[0].ID != 1 {
+		t.Fatalf("unexpected page 2: %d %s", unfiltered.Code, unfiltered.Body)
+	}
 	if row.ID != 1 || row.UsedMB == nil || *row.UsedMB != 5 || row.ResetsAt == nil || !row.NodeLimited || row.LimitMB != 128 {
 		t.Fatalf("wrong instance traffic: %+v", row)
 	}
