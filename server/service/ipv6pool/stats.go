@@ -34,13 +34,13 @@ func (s *Service) GetPoolStatsDetail(providerID uint) (PoolStats, error) {
 	}
 	if err := db.Model(&providerModel.ProviderIPv6Pool{}).
 		Select(`COUNT(*) AS entries,
-COALESCE(SUM(CASE WHEN is_range = 0 THEN 1 ELSE 0 END), 0) AS materialized,
-COALESCE(SUM(CASE WHEN is_range = 1 THEN 1 ELSE 0 END), 0) AS ranges,
-COALESCE(SUM(CASE WHEN is_range = 1 AND pending_retire = 0 AND range_next <> '' THEN 1 ELSE 0 END), 0) AS open_ranges,
-COALESCE(SUM(CASE WHEN pending_retire = 1 THEN 1 ELSE 0 END), 0) AS pending_retire,
-COALESCE(SUM(CASE WHEN is_reserved = 1 THEN 1 ELSE 0 END), 0) AS reserved,
-COALESCE(SUM(CASE WHEN is_range = 0 AND is_reserved = 0 AND is_allocated = 1 THEN 1 ELSE 0 END), 0) AS allocated,
-COALESCE(SUM(CASE WHEN is_range = 0 AND is_reserved = 0 AND is_allocated = 0 AND pending_retire = 0 THEN 1 ELSE 0 END), 0) AS reusable`).
+COALESCE(SUM(CASE WHEN is_range = FALSE THEN 1 ELSE 0 END), 0) AS materialized,
+COALESCE(SUM(CASE WHEN is_range = TRUE THEN 1 ELSE 0 END), 0) AS ranges,
+COALESCE(SUM(CASE WHEN is_range = TRUE AND pending_retire = FALSE AND range_next <> '' THEN 1 ELSE 0 END), 0) AS open_ranges,
+COALESCE(SUM(CASE WHEN pending_retire = TRUE THEN 1 ELSE 0 END), 0) AS pending_retire,
+COALESCE(SUM(CASE WHEN is_reserved = TRUE THEN 1 ELSE 0 END), 0) AS reserved,
+COALESCE(SUM(CASE WHEN is_range = FALSE AND is_reserved = FALSE AND is_allocated = TRUE THEN 1 ELSE 0 END), 0) AS allocated,
+COALESCE(SUM(CASE WHEN is_range = FALSE AND is_reserved = FALSE AND is_allocated = FALSE AND pending_retire = FALSE THEN 1 ELSE 0 END), 0) AS reusable`).
 		Where("provider_id = ? AND deleted_at IS NULL", providerID).Scan(&aggregate).Error; err != nil {
 		return PoolStats{}, err
 	}
