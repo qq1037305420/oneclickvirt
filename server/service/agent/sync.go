@@ -536,9 +536,10 @@ func upsertInstanceTrafficHistoriesBatch(
 	const columns = 13
 	row := "(" + strings.TrimSuffix(strings.Repeat("?,", columns), ",") + ")"
 	rows := strings.TrimSuffix(strings.Repeat(row+",", len(items)), ",")
-	valuesSQL := `INSERT INTO instance_traffic_histories
+	insertSQL := `INSERT INTO instance_traffic_histories
 		(instance_id, provider_id, user_id, traffic_in, traffic_out, total_used, year, month, day, hour, record_time, created_at, updated_at)
-		VALUES ` + rows + `
+		VALUES ` + rows
+	valuesSQL := insertSQL + `
 		ON DUPLICATE KEY UPDATE
 			traffic_in = traffic_in + VALUES(traffic_in),
 			traffic_out = traffic_out + VALUES(traffic_out),
@@ -561,6 +562,15 @@ func upsertInstanceTrafficHistoriesBatch(
 			item.rxMB, item.txMB, item.rxMB+item.txMB,
 			year, month, day, hour, now, now, now,
 		)
+	}
+	if tx.Dialector.Name() == "postgres" {
+		return tx.Exec(insertSQL+`
+			ON CONFLICT (instance_id, year, month, day, hour) DO UPDATE SET
+				traffic_in = instance_traffic_histories.traffic_in + EXCLUDED.traffic_in,
+				traffic_out = instance_traffic_histories.traffic_out + EXCLUDED.traffic_out,
+				total_used = instance_traffic_histories.total_used + EXCLUDED.total_used,
+				provider_id = EXCLUDED.provider_id, user_id = EXCLUDED.user_id,
+				record_time = EXCLUDED.record_time, updated_at = EXCLUDED.updated_at`, args...).Error
 	}
 	return dbcompat.Exec(tx, valuesSQL, rowAliasSQL, args...).Error
 }

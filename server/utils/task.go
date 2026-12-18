@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -77,6 +78,30 @@ func taskLogAppendSQL(db *gorm.DB) string {
 	END`
 }
 
+// PostgreSQL does not implement MySQL JSON_VALID. Validate old text in Go
+// while holding the task row lock so concurrent appends cannot overwrite it.
+func appendPostgresTaskLog(db *gorm.DB, taskID uint, entry json.RawMessage) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var task adminModel.Task
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "progress_logs").Where("id = ?", taskID).Find(&task).Error; err != nil {
+			return err
+		}
+		if task.ID == 0 {
+			return nil
+		}
+		var logs []json.RawMessage
+		if err := json.Unmarshal([]byte(task.ProgressLogs), &logs); err != nil {
+			logs = nil
+		}
+		data, err := json.Marshal(append(logs, entry))
+		if err != nil {
+			return err
+		}
+		return tx.Model(&task).Update("progress_logs", string(data)).Error
+	})
+}
+
 // appendProgressLogEntry 使用 SQL CONCAT 原子追加进度日志条目，避免并发读写问题。
 func appendProgressLogEntry(taskID uint, entry progressLogEntry) {
 	if entry.M == "" && entry.Command == "" && entry.Output == "" && entry.Error == "" {
@@ -95,6 +120,13 @@ func appendProgressLogEntry(taskID uint, entry progressLogEntry) {
 	entry.Error = normalizeTaskLogField(entry.Error, maxTaskLogFieldLen)
 	entryJSON, err := json.Marshal(entry)
 	if err != nil {
+		return
+	}
+
+	if db := global.APP_DB; db.Dialector.Name() == "postgres" {
+		if err := appendPostgresTaskLog(db, taskID, entryJSON); err != nil {
+			global.APP_LOG.Debug("追加进度日志失败", zap.Uint("taskId", taskID), zap.Error(err))
+		}
 		return
 	}
 
