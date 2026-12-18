@@ -425,30 +425,7 @@ func (s *Service) executeProviderCreation(ctx context.Context, task *adminModel.
 	// 对于 dedicated_ipv4/dedicated_ipv4_ipv6 类型，尝试从IP池分配地址
 	// 如果池中有可用地址，则预设给实例并通过metadata传递给创建逻辑
 	if localProviderNetworkType == "dedicated_ipv4" || localProviderNetworkType == "dedicated_ipv4_ipv6" {
-		var allocatedIP string
-		allocErr := global.APP_DB.Transaction(func(tx *gorm.DB) error {
-			var entry struct {
-				ID      uint
-				Address string
-			}
-			rawSQL := `SELECT id, address FROM provider_ipv4_pools
-			           WHERE provider_id = ? AND is_allocated = 0 AND deleted_at IS NULL
-			           ORDER BY id ASC LIMIT 1 FOR UPDATE`
-			if err := tx.Raw(rawSQL, localProviderID).Scan(&entry).Error; err != nil {
-				return fmt.Errorf("查询可用IPv4地址失败: %w", err)
-			}
-			if entry.ID == 0 {
-				return fmt.Errorf("地址池已耗尽，没有可用的IPv4地址")
-			}
-			if err := tx.Exec(
-				`UPDATE provider_ipv4_pools SET is_allocated = 1, instance_id = ?, updated_at = NOW() WHERE id = ? AND is_allocated = 0`,
-				instance.ID, entry.ID,
-			).Error; err != nil {
-				return fmt.Errorf("分配IPv4地址失败: %w", err)
-			}
-			allocatedIP = entry.Address
-			return nil
-		})
+		allocatedIP, allocErr := resources.AllocateIPv4Address(global.APP_DB.WithContext(ctx), localProviderID, instance.ID)
 		if allocErr == nil && allocatedIP != "" {
 			instanceConfig.Metadata["static_ipv4"] = allocatedIP
 			// 预先写入公网IP（方便未启动实例时展示，finalize阶段会校验更新）

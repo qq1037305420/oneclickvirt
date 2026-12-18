@@ -10,6 +10,7 @@ import (
 
 	"oneclickvirt/global"
 	providerModel "oneclickvirt/model/provider"
+	"oneclickvirt/service/resources"
 	"oneclickvirt/utils"
 
 	"go.uber.org/zap"
@@ -142,65 +143,26 @@ func (s *IPv4PoolService) DeleteAddress(providerID, entryID uint) error {
 // AllocateIPv4Address 从地址池中原子地分配一个未分配的IP给指定实例
 // 使用数据库事务 + SELECT ... LIMIT 1 FOR UPDATE 确保并发安全
 func (s *IPv4PoolService) AllocateIPv4Address(providerID, instanceID uint) (string, error) {
-	var allocatedAddress string
-
-	err := global.APP_DB.Transaction(func(tx *gorm.DB) error {
-		// SELECT ... FOR UPDATE 锁定第一行未分配地址
-		var entry struct {
-			ID      uint
-			Address string
-		}
-		rawSQL := `SELECT id, address FROM provider_ipv4_pools
-		           WHERE provider_id = ? AND is_allocated = 0 AND deleted_at IS NULL
-		           ORDER BY id ASC LIMIT 1 FOR UPDATE`
-		if err := tx.Raw(rawSQL, providerID).Scan(&entry).Error; err != nil {
-			return fmt.Errorf("查询可用IPv4地址失败: %w", err)
-		}
-		if entry.ID == 0 {
-			return fmt.Errorf("地址池已耗尽，没有可用的IPv4地址")
-		}
-
-		// 更新为已分配
-		if err := tx.Exec(
-			`UPDATE provider_ipv4_pools SET is_allocated = 1, instance_id = ?, updated_at = NOW()
-			 WHERE id = ? AND is_allocated = 0`,
-			instanceID, entry.ID,
-		).Error; err != nil {
-			return fmt.Errorf("分配IPv4地址失败: %w", err)
-		}
-
-		allocatedAddress = entry.Address
-		return nil
-	})
-
-	if err != nil {
-		return "", err
-	}
-	return allocatedAddress, nil
+	return resources.AllocateIPv4Address(global.APP_DB, providerID, instanceID)
 }
 
 // ReleaseIPv4 释放实例占用的IPv4地址回到地址池
 func (s *IPv4PoolService) ReleaseIPv4(instanceID uint) error {
-	result := global.APP_DB.Exec(
-		`UPDATE provider_ipv4_pools SET is_allocated = 0, instance_id = NULL, updated_at = NOW()
-		 WHERE instance_id = ? AND is_allocated = 1 AND deleted_at IS NULL`,
-		instanceID,
-	)
-	return result.Error
+	return global.APP_DB.Model(&providerModel.ProviderIPv4Pool{}).
+		Where("instance_id = ? AND is_allocated = ? AND deleted_at IS NULL", instanceID, true).
+		Updates(map[string]any{"is_allocated": false, "instance_id": nil}).Error
 }
 
 // GetAllocatedAddress 获取实例已分配的IPv4地址（未找到时返回空字符串）
 func (s *IPv4PoolService) GetAllocatedAddress(instanceID uint) (string, error) {
-	var entry struct{ Address string }
-	err := global.APP_DB.Raw(
-		`SELECT address FROM provider_ipv4_pools
-		 WHERE instance_id = ? AND is_allocated = 1 AND deleted_at IS NULL LIMIT 1`,
-		instanceID,
-	).Scan(&entry).Error
-	if err != nil {
-		return "", err
+	var entry providerModel.ProviderIPv4Pool
+	err := global.APP_DB.Select("address").
+		Where("instance_id = ? AND is_allocated = ? AND deleted_at IS NULL", instanceID, true).
+		Take(&entry).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
 	}
-	return entry.Address, nil
+	return entry.Address, err
 }
 
 // GetPoolStats 获取地址池统计信息
