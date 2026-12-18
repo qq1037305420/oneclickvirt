@@ -76,14 +76,8 @@ func (api *UserTrafficAPI) GetInstanceTrafficHistory(c *gin.Context) {
 	isAdmin := userType == "admin"
 
 	// 验证实例是否存在以及用户是否有权限访问
-	var access instanceTrafficAccess
-	tx := global.APP_DB.Table("instances").
-		Select("instances.user_id, COALESCE(providers.traffic_quota_visible, 1) AS traffic_quota_visible").
-		Joins("LEFT JOIN providers ON providers.id = instances.provider_id").
-		Where("instances.id = ?", instanceID).
-		Limit(1).
-		Scan(&access)
-	if tx.Error != nil || tx.RowsAffected == 0 {
+	access, found, err := readInstanceTrafficAccess(uint(instanceID))
+	if err != nil || !found {
 		common.ResponseWithError(c, common.NewError(common.CodeForbidden, "实例不存在或无权限"))
 		return
 	}

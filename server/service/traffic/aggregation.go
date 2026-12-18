@@ -172,17 +172,17 @@ func (s *AggregationService) saveBatchToCacheWithInfo(
 			records = append(records, monitoringModel.InstanceTrafficHistory{
 				InstanceID: row.instanceID,
 				ProviderID: row.providerID,
-				UserID: row.userID,
-				TrafficIn: row.trafficIn,
+				UserID:     row.userID,
+				TrafficIn:  row.trafficIn,
 				TrafficOut: row.trafficOut,
-				TotalUsed: row.totalUsed,
-				Year: year,
-				Month: month,
-				Day: 0,
-				Hour: 0,
+				TotalUsed:  row.totalUsed,
+				Year:       year,
+				Month:      month,
+				Day:        0,
+				Hour:       0,
 				RecordTime: now,
-				CreatedAt: now,
-				UpdatedAt: now,
+				CreatedAt:  now,
+				UpdatedAt:  now,
 			})
 		}
 		conflict := clause.OnConflict{
@@ -268,7 +268,10 @@ func (s *AggregationService) saveBatchToCacheWithInfo(
 
 // saveToCacheWithInfo 保存流量统计到缓存表（使用预加载的实例信息）
 func (s *AggregationService) saveToCacheWithInfo(instanceID, providerID, userID uint, year, month int, stats *TrafficStats) error {
-	// 使用UPSERT逻辑（ON DUPLICATE KEY UPDATE）
+	return s.savePeriodCache(instanceID, providerID, userID, year, month, 0, stats)
+}
+
+func (s *AggregationService) savePeriodCache(instanceID, providerID, userID uint, year, month, day int, stats *TrafficStats) error {
 	record := monitoringModel.InstanceTrafficHistory{
 		InstanceID: instanceID,
 		ProviderID: providerID,
@@ -278,8 +281,8 @@ func (s *AggregationService) saveToCacheWithInfo(instanceID, providerID, userID 
 		TotalUsed:  float64(stats.RxBytes+stats.TxBytes) / 1048576,
 		Year:       year,
 		Month:      month,
-		Day:        0, // 0表示月度汇总
-		Hour:       0, // 0表示月度汇总
+		Day:        day, // 0 表示月度汇总
+		Hour:       0,
 		RecordTime: time.Now(),
 	}
 
@@ -411,35 +414,7 @@ func (s *AggregationService) computeDailyTraffic(instanceID uint, year, month, d
 
 // saveDailyCacheWithInfo 保存每日缓存数据（使用预加载的实例信息）
 func (s *AggregationService) saveDailyCacheWithInfo(instanceID, providerID, userID uint, year, month, day int, stats *TrafficStats) error {
-	// 转换为MB
-	trafficInMB := float64(stats.RxBytes) / 1048576.0
-	trafficOutMB := float64(stats.TxBytes) / 1048576.0
-	totalUsedMB := float64(stats.RxBytes+stats.TxBytes) / 1048576.0
-
-	// 使用原生SQL实现真正的 UPSERT（day!=0, hour=0表示按天缓存）
-	// 使用重复参数替代 VALUES(col)，对所有数据库版本通用
-	sql := `
-		INSERT INTO instance_traffic_histories 
-			(instance_id, provider_id, user_id, traffic_in, traffic_out, total_used, 
-			 year, month, day, hour, record_time, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-		ON DUPLICATE KEY UPDATE
-			provider_id = ?,
-			user_id = ?,
-			traffic_in = ?,
-			traffic_out = ?,
-			total_used = ?,
-			record_time = ?,
-			updated_at = NOW()
-	`
-	now := time.Now()
-	return global.APP_DB.Exec(sql,
-		instanceID, providerID, userID,
-		trafficInMB, trafficOutMB, totalUsedMB,
-		year, month, day, 0, now,
-		providerID, userID,
-		trafficInMB, trafficOutMB, totalUsedMB, now,
-	).Error
+	return s.savePeriodCache(instanceID, providerID, userID, year, month, day, stats)
 }
 
 // saveDailyCache 保存每日缓存数据（保留用于单独调用）

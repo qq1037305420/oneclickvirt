@@ -60,9 +60,9 @@ func testAdminInstanceTraffic(t *testing.T, db *gorm.DB) {
 		}
 	}
 	for _, instance := range []provider.Instance{
-		{ID: 1, ProviderID: 1, Name: "owned-vm", Password: "not-for-traffic", MaxTraffic: 128, TrafficLimited: true, TrafficLimitReason: "instance"},
+		{ID: 1, ProviderID: 1, UserID: 17, Name: "owned-vm", Password: "not-for-traffic", MaxTraffic: 128, TrafficLimited: true, TrafficLimitReason: "instance"},
 		{ID: 2, ProviderID: 2, Name: "other-vm", Password: "not-for-traffic", MaxTraffic: 256},
-		{ID: 3, ProviderID: 3, Name: "off-vm", Password: "not-for-traffic", MaxTraffic: 32},
+		{ID: 3, ProviderID: 3, UserID: 17, Name: "off-vm", Password: "not-for-traffic", MaxTraffic: 32},
 	} {
 		if err := db.Create(&instance).Error; err != nil {
 			t.Fatal(err)
@@ -80,19 +80,45 @@ func testAdminInstanceTraffic(t *testing.T, db *gorm.DB) {
 	if err := db.Create(&monitoring.PmacctTrafficRecord{InstanceID: 1, ProviderID: 1, Timestamp: time.Now().Add(-time.Minute), RxBytes: 2 << 20, TxBytes: 3 << 20}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&provider.Provider{}).Where("id = ?", 3).Update("traffic_quota_visible", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureUserCanViewInstanceTraffic(17, 1); err != nil {
+		t.Fatalf("visible traffic denied: %v", err)
+	}
+	if err := ensureUserCanViewInstanceTraffic(17, 3); err == nil {
+		t.Fatal("hidden traffic was allowed")
+	}
+	if err := ensureUserCanViewInstanceTraffic(18, 1); err == nil {
+		t.Fatal("another user's traffic was allowed")
+	}
 	req := func(user uint, role, method, path, body string) *httptest.ResponseRecorder {
 		engine := gin.New()
 		engine.Use(func(c *gin.Context) {
 			c.Set("auth_context", &authmodel.AuthContext{UserID: user, UserType: role})
+			c.Set("user_id", user)
+			c.Set("user_type", role)
 		})
 		api := &AdminTrafficAPI{}
 		engine.GET("/traffic/instances", api.ListInstanceTraffic)
 		engine.PUT("/traffic/instances/:id", api.UpdateInstanceTrafficQuota)
+		engine.GET("/traffic/instances/:id/history", (&UserTrafficAPI{}).GetInstanceTrafficHistory)
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, r)
 		return rec
+	}
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{
+		{"1", http.StatusOK}, {"3", http.StatusForbidden}, {"2", http.StatusForbidden},
+	} {
+		history := req(17, "user", http.MethodGet, "/traffic/instances/"+tc.id+"/history", "")
+		if history.Code != tc.status {
+			t.Fatalf("history %s = %d, want %d: %s", tc.id, history.Code, tc.status, history.Body)
+		}
 	}
 	list := req(7, "normal_admin", http.MethodGet, "/traffic/instances?name=owned&pageSize=1", "")
 	if list.Code != 200 || strings.Contains(list.Body.String(), "not-for-traffic") || strings.Contains(list.Body.String(), "other-vm") {

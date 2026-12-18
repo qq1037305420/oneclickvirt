@@ -21,18 +21,23 @@ type instanceTrafficAccess struct {
 	TrafficQuotaVisible bool
 }
 
-func ensureUserCanViewInstanceTraffic(userID, instanceID uint) error {
+func readInstanceTrafficAccess(instanceID uint) (instanceTrafficAccess, bool, error) {
 	var access instanceTrafficAccess
 	tx := global.APP_DB.Table("instances").
-		Select("instances.user_id, COALESCE(providers.traffic_quota_visible, 1) AS traffic_quota_visible").
+		Select("instances.user_id, COALESCE(providers.traffic_quota_visible, TRUE) AS traffic_quota_visible").
 		Joins("LEFT JOIN providers ON providers.id = instances.provider_id").
 		Where("instances.id = ?", instanceID).
 		Limit(1).
 		Scan(&access)
-	if tx.Error != nil {
-		return tx.Error
+	return access, tx.RowsAffected != 0, tx.Error
+}
+
+func ensureUserCanViewInstanceTraffic(userID, instanceID uint) error {
+	access, found, err := readInstanceTrafficAccess(instanceID)
+	if err != nil {
+		return err
 	}
-	if tx.RowsAffected == 0 || access.UserID != userID {
+	if !found || access.UserID != userID {
 		return common.NewError(common.CodeForbidden, "无权限访问该实例")
 	}
 	if !access.TrafficQuotaVisible {
