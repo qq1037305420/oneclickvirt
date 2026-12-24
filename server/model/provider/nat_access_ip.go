@@ -2,47 +2,30 @@ package provider
 
 import (
 	"net"
-	"net/netip"
 	"strings"
 )
 
-// publicIPv4 parses an IP literal or a host:port SSH endpoint. Do not resolve
-// hostnames or use a private management network as a public customer address.
-func publicIPv4(value string) (netip.Addr, bool) {
+func ipv4Host(value string) net.IP {
 	value = strings.TrimSpace(value)
 	if host, _, err := net.SplitHostPort(value); err == nil {
 		value = host
 	}
-	ip, err := netip.ParseAddr(value)
-	if err != nil || !ip.Is4() {
-		return netip.Addr{}, false
-	}
-	return ip, ip.IsGlobalUnicast() && !ip.IsPrivate() &&
-		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
+	return net.ParseIP(value).To4()
 }
 
-// NATCustomerIPv4 changes only the address advertised to billing customers.
-// PortIP remains the actual local listener. A publicly addressed NAT binding,
-// a dedicated guest address or an IPv6-only instance must remain unchanged.
+// NATCustomerIPv4 only changes the displayed IP, never the listening address.
+// When a NAT node binds a private NIC, use its public SSH address.
 func NATCustomerIPv4(instance Instance, node Provider) string {
-	kind := strings.TrimSpace(instance.NetworkType)
+	kind := instance.NetworkType
 	if kind == "" {
-		kind = strings.TrimSpace(node.NetworkType)
+		kind = node.NetworkType
 	}
-	if kind != "nat_ipv4" && kind != "nat_ipv4_ipv6" {
-		return instance.PublicIP
-	}
-	// Only substitute when the existing configured listener is a non-public
-	// IPv4 address and the instance's stored public address is also private
-	// (or empty). SSH address is already an existing Provider setting.
-	bind, bindPublic := publicIPv4(node.PortIP)
-	stored, storedPublic := publicIPv4(instance.PublicIP)
-	if !bind.IsValid() || bindPublic || storedPublic ||
-		(!stored.IsValid() && strings.TrimSpace(instance.PublicIP) != "") {
-		return instance.PublicIP
-	}
-	if endpoint, ok := publicIPv4(node.Endpoint); ok {
-		return endpoint.String()
+	bind := ipv4Host(node.PortIP)
+	if (kind == "nat_ipv4" || kind == "nat_ipv4_ipv6") && bind != nil && bind.IsPrivate() {
+		if ip := ipv4Host(node.Endpoint); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() &&
+			!(ip[0] == 100 && ip[1] >= 64 && ip[1] < 128) {
+			return ip.String()
+		}
 	}
 	return instance.PublicIP
 }
