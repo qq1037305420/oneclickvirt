@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"oneclickvirt/middleware"
 	"oneclickvirt/service/provider"
@@ -11,6 +12,7 @@ import (
 	"oneclickvirt/global"
 	"oneclickvirt/model/admin"
 	"oneclickvirt/model/common"
+	providerModel "oneclickvirt/model/provider"
 	"oneclickvirt/service/admin/instance"
 	"oneclickvirt/service/resources"
 	"oneclickvirt/service/task"
@@ -19,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // GetAdminDashboard 获取管理员仪表板
@@ -106,7 +109,17 @@ func GetInstanceDetail(c *gin.Context) {
 		return
 	}
 
-	common.ResponseSuccess(c, inst)
+	// This is a response-only projection for billing clients. Never write the
+	// SSH endpoint into the address used by port forwarding.
+	var node providerModel.Provider
+	if err := global.APP_DB.WithContext(c.Request.Context()).Select("id", "endpoint", "port_ip", "network_type").
+		Take(&node, inst.ProviderID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ResponseWithError(c, common.ClassifyError(err))
+		return
+	}
+	view := *inst
+	view.PublicIP = providerModel.NATCustomerIPv4(view, node)
+	common.ResponseSuccess(c, view)
 }
 
 // CreateInstance 创建实例

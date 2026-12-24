@@ -188,7 +188,7 @@ export default {
   networkTypePlaceholder: "请选择网络类型",
   serverNameTip: "为服务器设置一个易于识别的名称",
   hostTip: "SSH连接使用的IP地址或域名",
-  portIPTip: "端口映射使用的公网IP。如果SSH通过内网IP连接，而端口映射需要使用公网IP，请在此填写公网IP地址",
+  portIPTip: "端口映射监听的宿主机网卡地址。上级 NAT 场景填写实际接收转发流量的内网网卡IP；魔方同步时使用节点的 SSH 公网 IPv4 地址。",
   portIPTipAgent: "Agent模式下填写节点公网IP时由节点直接映射；留空且选择NAT网络时，由主控通过Agent隧道提供端口映射；选择无端口映射可显式关闭自动映射。",
   portIPTipLocal: "本机模式默认使用控制端宿主机的网络能力。公网端口映射IP可留空，留空时使用节点地址或本机出口。",
   portTip: "SSH连接端口，默认一般为22",

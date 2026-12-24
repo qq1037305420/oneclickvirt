@@ -1,0 +1,40 @@
+package provider
+
+import "testing"
+
+func TestNATCustomerIPv4(t *testing.T) {
+	node := Provider{Endpoint: "198.51.100.42:2222", PortIP: "10.0.76.15", NetworkType: "nat_ipv4_ipv6"}
+	for _, tc := range []struct {
+		kind string
+		stored string
+		want string
+	}{
+		{"nat_ipv4", "10.0.76.15", "198.51.100.42"},
+		{"nat_ipv4_ipv6", "10.0.76.15", "198.51.100.42"},
+		{"", "10.0.76.15", "198.51.100.42"},
+		{"nat_ipv4", "198.51.100.10", "198.51.100.10"},
+		{"dedicated_ipv4", "203.0.113.5", "203.0.113.5"},
+		{"dedicated_ipv4_ipv6", "203.0.113.5", "203.0.113.5"},
+		{"ipv6_only", "", ""},
+		{"no_port_mapping", "10.0.76.15", "10.0.76.15"},
+	} {
+		instance := Instance{NetworkType: tc.kind, PublicIP: tc.stored}
+		if got := NATCustomerIPv4(instance, node); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.kind, got, tc.want)
+		}
+		if instance.PublicIP != tc.stored || node.PortIP != "10.0.76.15" {
+			t.Fatal("address projection mutated forwarding configuration")
+		}
+	}
+	instance := Instance{NetworkType: "nat_ipv4", PublicIP: "10.0.76.15"}
+	for _, endpoint := range []string{"", "192.168.1.2", "100.64.1.2", "127.0.0.1", "ssh.example.test", "2001:db8::1"} {
+		node.Endpoint = endpoint
+		if got := NATCustomerIPv4(instance, node); got != instance.PublicIP {
+			t.Fatalf("nonpublic SSH endpoint %q must not replace stored address: %q", endpoint, got)
+		}
+	}
+	node.Endpoint, node.PortIP = "198.51.100.42", "203.0.113.2"
+	if got := NATCustomerIPv4(instance, node); got != instance.PublicIP {
+		t.Fatalf("public listener must not be replaced by SSH endpoint: %q", got)
+	}
+}

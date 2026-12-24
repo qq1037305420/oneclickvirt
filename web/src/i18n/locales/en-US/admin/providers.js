@@ -178,7 +178,7 @@ export default {
   networkTypePlaceholder: "Please select network type",
   serverNameTip: "Set an easily recognizable name for the server",
   hostTip: "IP address or domain name for SSH connection",
-  portIPTip: "Public IP for port mapping. If SSH connects via private IP but port mapping requires public IP, enter public here",
+  portIPTip: "Host interface address for port mapping. Behind upstream NAT, enter the interface receiving forwarded traffic; billing sync uses the public SSH IPv4 address.",
   portIPTipAgent: "In Agent mode, enter the node public IP for node-side forwarding. Leave it empty with a NAT network to forward through the controller Agent tunnel, or select No Port Mapping to disable automatic mappings.",
   portIPTipLocal: "Local mode uses the controller host networking by default. Leave this empty to use the node address or local egress address.",
   portTip: "SSH connection port, usually 22 by default",

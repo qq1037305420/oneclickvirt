@@ -405,6 +405,19 @@ namespace {
     check($read['status'] === 'success' && $read['data']['ip_address'] === '192.0.2.42'
         && $read['data']['password'] === '' && \think\Db::$hostRows[841]['dcimid'] === 42,
         'manual legacy sync should fill null dcimid without creating an order');
+    // A corrected NAT public address is persisted for an existing order.
+    $natGuest = $guest;
+    $natGuest['data']['networkType'] = 'nat_ipv4';
+    $natGuest['data']['privateIP'] = '10.54.82.135';
+    $natGuest['data']['publicIP'] = '198.51.100.42';
+    \think\Db::$hostRows[841]['dedicatedip'] = '10.0.76.15';
+    Client::$responses = [$natGuest];
+    $publicSync = oneclickvirt_Sync($params);
+    check($publicSync['status'] === 'success'
+        && $publicSync['data']['ip_address'] === '198.51.100.42'
+        && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.42'
+        && \think\Db::$hostRows[841]['dcimid'] === 42,
+        'existing NAT order must sync the public frontend, not its bind or guest IP');
     // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
     Client::$responses = [['code'=>404,'msg'=>'资源不存在'], $list, $guest];

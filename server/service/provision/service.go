@@ -452,9 +452,13 @@ func renderInstance(db *gorm.DB, providerID uint, out Result) (Result, error) {
 	} else if err != nil {
 		return Result{}, err
 	}
+	var node providerModel.Provider
+	if err := db.Select("id", "endpoint", "port_ip", "network_type").Take(&node, providerID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return Result{}, err
+	}
 	out.Instance = &Instance{
 		ID: vm.ID, Name: vm.Name, Status: vm.Status, ProviderID: vm.ProviderID,
-		PublicIP: vm.PublicIP, PrivateIP: vm.PrivateIP, PublicIPv6: vm.PublicIPv6,
+		PublicIP: providerModel.NATCustomerIPv4(vm, node), PrivateIP: vm.PrivateIP, PublicIPv6: vm.PublicIPv6,
 		IPv6Address: vm.IPv6Address, NetworkType: vm.NetworkType, SSHHost: vm.SSHHost,
 		SSHPort: vm.SSHPort, Username: vm.Username, IsManualExpiry: vm.IsManualExpiry, ExpiresAt: vm.ExpiresAt,
 	}

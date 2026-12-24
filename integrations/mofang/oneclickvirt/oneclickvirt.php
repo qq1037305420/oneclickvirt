@@ -593,6 +593,29 @@ function oneclickvirt_Sync($params)
         if (!oneclickvirt_ok($bound)) {
             return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法读取实例。'));
         }
+        // Existing NAT orders may already contain the node's old private
+        // listener. Save a verified public address only to this current binding.
+        $instance = $bound['data'];
+        $address = $instance['publicIP'] ?? '';
+        if (empty($bound['nodeMismatch'])
+            && in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
+            && is_string($address)
+            && filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+            try {
+                $query = function () use ($params, $instance) {
+                    return Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
+                        ->where('serverid', oneclickvirt_serverId($params))
+                        ->where('dcimid', (int) $instance['id'])
+                        ->where('domainstatus', 'in', ['Active', 'Suspended']);
+                };
+                $row = $query()->field('dedicatedip')->find();
+                if (!$row || (($row['dedicatedip'] ?? '') !== $address && !$query()->update(['dedicatedip' => $address]))) {
+                    return oneclickvirt_reply(false, '订单已变化或无法保存公网IP，请重新同步。');
+                }
+            } catch (\Exception $e) {
+                return oneclickvirt_reply(false, '无法保存公网IP，请重新同步。');
+            }
+        }
         return oneclickvirt_reply(true, !empty($bound['bindingSynced']) ? '已同步实例 ID。' : '实例信息已同步。')
             + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
     }
