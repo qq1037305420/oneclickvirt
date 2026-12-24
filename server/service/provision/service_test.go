@@ -387,12 +387,12 @@ func TestRenderNATPublicIPUsesSSHAddressWithoutChangingListener(t *testing.T) {
 	id := uint(71)
 	if err := s.db.Table("instances").Create(map[string]any{
 		"id": id, "provider_id": in.ProviderID, "name": "nat-71", "status": "running",
-		"public_ip": "10.0.76.15", "private_ip": "10.54.82.135", "ssh_port": 10012, "network_type": "nat_ipv4",
+		"public_ip": "10.0.76.15", "private_ip": "10.54.82.135", "ssh_host": "198.51.100.43", "ssh_port": 10012, "network_type": "nat_ipv4",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err := renderInstance(s.db, in.ProviderID, Result{InstanceID: &id})
-	if err != nil || got.Instance == nil || got.Instance.PublicIP != "198.51.100.42" || got.Instance.SSHPort != 10012 {
+	if err != nil || got.Instance == nil || got.Instance.PublicIP != "198.51.100.43" || got.Instance.SSHPort != 10012 {
 		t.Fatalf("bad NAT response: %#v, %v", got.Instance, err)
 	}
 	var vm providerModel.Instance

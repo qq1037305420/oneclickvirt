@@ -418,6 +418,29 @@ namespace {
         && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.42'
         && \think\Db::$hostRows[841]['dcimid'] === 42,
         'existing NAT order must sync the public frontend, not its bind or guest IP');
+    // An explicit public SSH address wins over a private port listener, on both sync paths.
+    $natGuest['data']['publicIP'] = '10.0.76.15';
+    $natGuest['data']['sshHost'] = '198.51.100.43';
+    foreach (['oneclickvirt_Sync', 'oneclickvirt_getinfo'] as $callback) {
+        \think\Db::$hostRows[841]['dedicatedip'] = '10.0.76.15';
+        Client::$responses = [$natGuest];
+        if ($callback === 'oneclickvirt_getinfo') {
+            Client::$responses[] = ['code'=>200,'data'=>[]];
+        }
+        $result = $callback($params);
+        check($result['status'] === 'success' && $result['data']['ip_address'] === '198.51.100.43'
+            && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43',
+            'both sync and info must use and save the explicit SSH IP');
+    }
+    // The first server-rendered page must show the live public IP without JavaScript.
+    \think\Db::$hostRows[841]['dedicatedip'] = '10.0.76.15';
+    Client::$responses = [$natGuest, ['code'=>200,'data'=>['usedMB'=>1024]]];
+    $fragment = oneclickvirt_ClientAreaOutput($params, 'info');
+    check($fragment['vars']['initial_ip_address'] === '198.51.100.43'
+        && strpos($fragment['vars']['initial_traffic_text'], '1.00 GiB') !== false
+        && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43'
+        && strpos(json_encode($fragment), 'never-send-this-to-suspended') === false,
+        'initial render must use live public IP and traffic without rendering secrets');
     // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
     Client::$responses = [['code'=>404,'msg'=>'资源不存在'], $list, $guest];

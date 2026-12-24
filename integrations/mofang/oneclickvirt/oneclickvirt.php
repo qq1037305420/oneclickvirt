@@ -410,7 +410,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
     $sameDomain = !empty($row['domain']) && ($instance['name'] ?? '') === $row['domain'];
     $instance = array_intersect_key($instance, array_fill_keys([
         'id', 'name', 'providerId', 'status', 'publicIP', 'privateIP', 'publicIPv6', 'ipv6Address',
-        'networkType', 'sshPort', 'username', 'maxTraffic',
+        'networkType', 'sshHost', 'sshPort', 'username', 'maxTraffic',
     ], true)) + ['guestPassword' => $legacyName === null && (!$nodeMismatch || $sameDomain) && $includeGuestPassword && $state === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
     return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch];
@@ -561,7 +561,7 @@ function oneclickvirt_syncResult($params, $res)
         }
         $fields = [
             'dcimid' => $id, 'username' => (string) ($instance['username'] ?? ''),
-            'dedicatedip' => ($instance['publicIP'] ?? '') ?: ($instance['privateIP'] ?? ''),
+            'dedicatedip' => oneclickvirt_customerIPv4($instance),
             'assignedips' => (string) ($instance['publicIPv6'] ?? ''), 'port' => (int) ($instance['sshPort'] ?? 0),
             'password' => cmf_encrypt($password),
         ];
@@ -586,6 +586,41 @@ function oneclickvirt_syncResult($params, $res)
     return oneclickvirt_reply(true, '实例信息已同步。');
 }
 
+// Use the existing instance SSH address when it overrides NAT access.
+function oneclickvirt_customerIPv4($instance)
+{
+    $ssh = $instance['sshHost'] ?? '';
+    if (in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
+        && is_string($ssh) && filter_var($ssh, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+        return $ssh;
+    }
+    return ($instance['publicIP'] ?? '') ?: ($instance['privateIP'] ?? '');
+}
+
+function oneclickvirt_saveNATAddress($params, $bound)
+{
+    $instance = $bound['data'];
+    $address = oneclickvirt_customerIPv4($instance);
+    if (!empty($bound['nodeMismatch'])
+        || !in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
+        || !is_string($address)
+        || filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+        return true;
+    }
+    try {
+        $query = function () use ($params, $instance) {
+            return Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
+                ->where('serverid', oneclickvirt_serverId($params))
+                ->where('dcimid', (int) $instance['id'])
+                ->where('domainstatus', 'in', ['Active', 'Suspended']);
+        };
+        $row = $query()->field('dedicatedip')->find();
+        return $row && (($row['dedicatedip'] ?? '') === $address || $query()->update(['dedicatedip' => $address]));
+    } catch (\Exception $e) {
+        return false;
+    }
+}
+
 function oneclickvirt_Sync($params)
 {
     $bound = oneclickvirt_boundInstance($params, false, true, true);
@@ -593,28 +628,8 @@ function oneclickvirt_Sync($params)
         if (!oneclickvirt_ok($bound)) {
             return oneclickvirt_reply(false, oneclickvirt_message($bound, '无法读取实例。'));
         }
-        // Existing NAT orders may already contain the node's old private
-        // listener. Save a verified public address only to this current binding.
-        $instance = $bound['data'];
-        $address = $instance['publicIP'] ?? '';
-        if (empty($bound['nodeMismatch'])
-            && in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
-            && is_string($address)
-            && filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
-            try {
-                $query = function () use ($params, $instance) {
-                    return Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
-                        ->where('serverid', oneclickvirt_serverId($params))
-                        ->where('dcimid', (int) $instance['id'])
-                        ->where('domainstatus', 'in', ['Active', 'Suspended']);
-                };
-                $row = $query()->field('dedicatedip')->find();
-                if (!$row || (($row['dedicatedip'] ?? '') !== $address && !$query()->update(['dedicatedip' => $address]))) {
-                    return oneclickvirt_reply(false, '订单已变化或无法保存公网IP，请重新同步。');
-                }
-            } catch (\Exception $e) {
-                return oneclickvirt_reply(false, '无法保存公网IP，请重新同步。');
-            }
+        if (!oneclickvirt_saveNATAddress($params, $bound)) {
+            return oneclickvirt_reply(false, '无法保存公网IP，请重新同步。');
         }
         return oneclickvirt_reply(true, !empty($bound['bindingSynced']) ? '已同步实例 ID。' : '实例信息已同步。')
             + ['data' => oneclickvirt_instanceInfo($bound['data'], [], '')['data']];
@@ -1113,6 +1128,9 @@ function oneclickvirt_getinfo($params)
 {
     $bound = oneclickvirt_boundInstance($params, true, true, true);
     if ($bound !== null && oneclickvirt_ok($bound)) {
+        if (!oneclickvirt_saveNATAddress($params, $bound)) {
+            return oneclickvirt_reply(false, '无法保存公网IP，请重新同步。');
+        }
         $vm = $bound['data'];
         return oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm, $bound['nodeMismatch']), $vm['guestPassword']);
     }
@@ -1138,7 +1156,7 @@ function oneclickvirt_instanceInfo($vm, $traffic, $password)
     }
     return oneclickvirt_reply(true, '实例信息已读取。') + ['data' => [
         'instance_name' => (string) ($vm['name'] ?? ''), 'status_text' => oneclickvirt_statusText($vm['status'] ?? ''),
-        'ip_address' => (string) (($vm['publicIP'] ?? '') ?: ($vm['privateIP'] ?? '')),
+        'ip_address' => (string) oneclickvirt_customerIPv4($vm),
         'public_ipv6' => (string) ($vm['publicIPv6'] ?? ''), 'ipv6_address' => (string) ($vm['ipv6Address'] ?? ''),
         'network_type' => (string) ($vm['networkType'] ?? ''),
         'network_type_text' => oneclickvirt_networkText($vm['networkType'] ?? ''),
@@ -1172,10 +1190,10 @@ function oneclickvirt_ClientAreaOutput($params, $key)
     $service = (int) ($params['hostid'] ?? 0);
     $vars = ['service_id' => $service];
     if ($key === 'info') {
-        // Render saved order info before JavaScript runs, without querying the
-        // remote panel or rendering any credential on this path.
+        // Render verified instance information on the first page response.
+        // Saved host information is only a fallback; never embed credentials.
         $saved = $service > 0 ? Db::name('host')->where('id', $service)
-            ->field('domain,domainstatus,dedicatedip,assignedips,port,username')->find() : null;
+            ->field('dcimid,domain,domainstatus,dedicatedip,assignedips,port,username')->find() : null;
         $domain = $saved['domain'] ?? $params['domain'] ?? '';
         $values = [
             'instance_name' => is_array($domain) ? reset($domain) : $domain,
@@ -1185,7 +1203,17 @@ function oneclickvirt_ClientAreaOutput($params, $key)
             'network_type' => oneclickvirt_networkText($params['configoptions']['network_type'] ?? ''),
             'ssh_port' => (int) ($saved['port'] ?? 0) ?: '',
             'username' => $saved['username'] ?? $params['username'] ?? '',
+            'traffic_text' => '暂无流量计量数据',
         ];
+        if ((int) ($saved['dcimid'] ?? 0) > 0) {
+            $bound = oneclickvirt_boundInstance($params, false, false, true);
+            if (oneclickvirt_ok($bound)) {
+                $vm = $bound['data'];
+                oneclickvirt_saveNATAddress($params, $bound);
+                $info = oneclickvirt_instanceInfo($vm, oneclickvirt_boundTraffic($params, $vm, $bound['nodeMismatch']), '');
+                $values = array_replace($values, array_intersect_key($info['data'], $values));
+            }
+        }
         foreach ($values as $name => $value) {
             // These strings are used as HTML text, never as script or supplied markup.
             $vars['initial_' . $name] = htmlspecialchars((string) ($value ?: '—'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');

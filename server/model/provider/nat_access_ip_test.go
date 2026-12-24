@@ -38,3 +38,15 @@ func TestNATCustomerIPv4(t *testing.T) {
 		t.Fatalf("public listener must not be replaced by SSH endpoint: %q", got)
 	}
 }
+
+func TestNATCustomerIPv4UsesInstanceSSHHost(t *testing.T) {
+	node := Provider{Endpoint: "10.0.76.15", PortIP: "10.0.76.15", NetworkType: "nat_ipv4"}
+	vm := Instance{NetworkType: "nat_ipv4", PublicIP: "10.0.76.15", SSHHost: "198.51.100.43"}
+	if got := NATCustomerIPv4(vm, node); got != vm.SSHHost {
+		t.Fatalf("explicit SSH address ignored: %q", got)
+	}
+	vm.NetworkType = "dedicated_ipv4"
+	if got := NATCustomerIPv4(vm, node); got != vm.PublicIP {
+		t.Fatalf("dedicated address changed: %q", got)
+	}
+}
