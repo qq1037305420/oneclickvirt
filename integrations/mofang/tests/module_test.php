@@ -338,7 +338,7 @@ namespace {
             && \think\Db::$updates === $before,
             'product status must show the actual bound instance state despite stale product node config');
     }
-    foreach (['natlist'=>'/ports', 'proxylist'=>'/domains'] as $operation => $suffix) {
+    foreach (['proxylist'=>'/domains'] as $operation => $suffix) {
         $calls = count(Client::$requests);
         Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $actualNode, ['code'=>200,'data'=>[['id'=>5]]]];
         $list = ('oneclickvirt_' . $operation)($params);
@@ -349,23 +349,25 @@ namespace {
             && $requests[0][2]['query']['providerId'] === 2 && $requests[2][2]['query']['providerId'] === 9,
             'read-only lists should verify the saved ID and show the actual node when product settings are stale');
     }
-    $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'tcp'];
+    $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'tcp','post.dcimid'=>999];
     $calls = count(Client::$requests);
-    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $actualNode, ['code'=>200,'data'=>['portId'=>8]]];
-    check(oneclickvirt_natadd($params)['status'] === 'success'
-        && count(Client::$requests) === $calls + 3 && end(Client::$requests)[2]['query']['providerId'] === 9
+    // A missing/stale product node and changed domain must not affect a
+    // service already bound by the authoritative host row's dcimid.
+    $noNode = $params;
+    $noNode['configoptions']['provider_id'] = 0;
+    \think\Db::$hostRows[841]['domain'] = 'old-hostname';
+    Client::$responses = [['code'=>200,'data'=>['portId'=>8]]];
+    check(oneclickvirt_natadd($noNode)['status'] === 'success'
+        && count(Client::$requests) === $calls + 1
+        && empty(end(Client::$requests)[2]['query'])
         && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports',
-        'NAT writes must retry only on the verified actual node of the same saved ID and domain');
-    $unmatched = $actualNode;
-    $unmatched['data']['name'] = 'other-host';
+        'NAT addition must use only the saved dcimid, not product node or browser ID');
     $calls = count(Client::$requests);
-    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $unmatched];
-    check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $calls + 2
-        && Client::$responses === [], 'NAT writes must not retry against an unrelated instance name');
-    $calls = count(Client::$requests);
-    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $unmatched];
-    check(oneclickvirt_natlist($params)['status'] === 'error' && count(Client::$requests) === $calls + 2
-        && Client::$responses === [], 'read-only fallback must not authorize a different host name');
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
+    check(oneclickvirt_natadd($noNode)['status'] === 'error'
+        && count(Client::$requests) === $calls + 1 && Client::$responses === [],
+        'an unauthorized or missing ID must not fall back to another instance');
+    \think\Db::$hostRows[841]['domain'] = 'test-841';
     $otherName = $actualNode;
     $otherName['data']['name'] = 'another-host';
     Client::$responses = [$otherName, ['code'=>200,'data'=>[]]];
@@ -446,13 +448,15 @@ namespace {
         && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43'
         && strpos(json_encode($fragment), 'never-send-this-to-suspended') === false,
         'initial render must use live public IP and traffic without rendering secrets');
-    // A stale product node is not a reason to skip syncing an exact bound instance.
+    // A stale product node and old name must not prevent saving the
+    // public IP of the exact authenticated instance ID.
     $natGuest['data']['providerId'] = 9;
+    $natGuest['data']['name'] = 'renamed-host';
     \think\Db::$hostRows[841]['dedicatedip'] = '10.0.76.15';
     Client::$responses = [$natGuest];
     $read = oneclickvirt_Sync($params);
     check($read['status'] === 'success' && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43',
-        'same saved ID and exact domain on actual node must sync the public IP');
+        'same saved ID on actual node must sync the public IP');
     // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
     Client::$responses = [['code'=>404,'msg'=>'资源不存在'], $list, $guest];
@@ -527,8 +531,8 @@ namespace {
     check($ports['status'] === 'success' && ($ports['data'][0]['id'] ?? 0) === 8
         && count(Client::$requests) === $before + 1
         && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports'
-        && end(Client::$requests)[2]['query'] === ['providerId'=>2,'domain'=>'test-841'],
-        'NAT list must use only saved dcimid with its configured node');
+        && empty(end(Client::$requests)[2]['query']),
+        'NAT list must use only the saved dcimid');
     $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'udp'];
     $before = count(Client::$requests);
     check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $before,
@@ -555,6 +559,7 @@ namespace {
     Client::$responses = [['code'=>200,'data'=>['taskId'=>79]]];
     check(oneclickvirt_natdel($params)['status'] === 'success' && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports/8',
         'wrong owned port deletion route');
+    check(empty(end(Client::$requests)[2]['query']), 'NAT deletion must not depend on product node and domain');
     $GLOBALS['test_fields'] = ['post.domainName'=>'vm.example.test','post.internalPort'=>8080,'post.internalIP'=>'192.0.2.91'];
     Client::$responses = [['code'=>200,'data'=>['id'=>2]]];
     check(oneclickvirt_proxyadd($params)['status'] === 'success' &&

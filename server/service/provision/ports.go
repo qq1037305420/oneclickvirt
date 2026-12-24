@@ -71,23 +71,31 @@ func (s *Service) directPortTarget(ctx context.Context, actor Actor, providerID,
 	if err := s.available(actor); err != nil {
 		return Instance{}, err
 	}
-	if actor.BoundProviderID != 0 || providerID == 0 || instanceID == 0 || !namePattern.MatchString(domain) {
+	if actor.BoundProviderID != 0 || instanceID == 0 {
+		return Instance{}, ErrNotFound
+	}
+	idOnly := providerID == 0 && domain == ""
+	if !idOnly && (providerID == 0 || !namePattern.MatchString(domain)) {
 		return Instance{}, ErrNotFound
 	}
 	db := s.db.WithContext(ctx)
-	if err := verifyProvider(db, actor, providerID, false); err != nil {
-		return Instance{}, err
+	q := db.Select("id", "name", "provider_id").Where("id = ?", instanceID)
+	if !idOnly {
+		q = q.Where("provider_id = ?", providerID)
 	}
 	var guest provider.Instance
-	err := db.Select("id", "name", "provider_id").Where("id = ? AND provider_id = ?", instanceID, providerID).Take(&guest).Error
+	err := q.Take(&guest).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Instance{}, ErrNotFound
 	}
 	if err != nil {
 		return Instance{}, err
 	}
-	if guest.Name != domain {
+	if guest.ProviderID == 0 || (!idOnly && guest.Name != domain) {
 		return Instance{}, ErrNotFound
+	}
+	if err := verifyProvider(db, actor, guest.ProviderID, false); err != nil {
+		return Instance{}, err
 	}
 	return Instance{ID: guest.ID, Name: guest.Name, ProviderID: guest.ProviderID}, nil
 }

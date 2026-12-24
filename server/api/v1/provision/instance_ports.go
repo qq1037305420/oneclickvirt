@@ -16,6 +16,12 @@ type instancePortScope struct {
 }
 
 func directInstancePortScope(c *gin.Context) (instancePortScope, bool) {
+	return directInstanceScope(c, false)
+}
+
+// NAT routes may identify the instance by its primary key. The service
+// still verifies ownership of the instance's actual provider.
+func directInstanceScope(c *gin.Context, allowIDOnly bool) (instancePortScope, bool) {
 	actor, ok := operator(c)
 	if !ok {
 		return instancePortScope{}, false
@@ -24,10 +30,17 @@ func directInstancePortScope(c *gin.Context) (instancePortScope, bool) {
 		writeError(c, service.ErrNotFound)
 		return instancePortScope{}, false
 	}
-	node, nodeErr := strconv.ParseUint(c.Query("providerId"), 10, strconv.IntSize)
 	id, idErr := strconv.ParseUint(c.Param("instanceId"), 10, strconv.IntSize)
+	if idErr != nil || id == 0 {
+		writeError(c, service.ErrInvalid)
+		return instancePortScope{}, false
+	}
 	domain := c.Query("domain")
-	if nodeErr != nil || idErr != nil || node == 0 || id == 0 || domain == "" {
+	if allowIDOnly && !c.Request.URL.Query().Has("providerId") && !c.Request.URL.Query().Has("domain") {
+		return instancePortScope{actor: actor, instanceID: uint(id)}, true
+	}
+	node, nodeErr := strconv.ParseUint(c.Query("providerId"), 10, strconv.IntSize)
+	if nodeErr != nil || node == 0 || domain == "" {
 		writeError(c, service.ErrInvalid)
 		return instancePortScope{}, false
 	}
@@ -35,7 +48,7 @@ func directInstancePortScope(c *gin.Context) (instancePortScope, bool) {
 }
 
 func ListInstancePorts(c *gin.Context) {
-	scope, ok := directInstancePortScope(c)
+	scope, ok := directInstanceScope(c, true)
 	if !ok {
 		return
 	}
@@ -49,7 +62,7 @@ func ListInstancePorts(c *gin.Context) {
 }
 
 func CreateInstancePort(c *gin.Context) {
-	scope, ok := directInstancePortScope(c)
+	scope, ok := directInstanceScope(c, true)
 	if !ok {
 		return
 	}
@@ -66,7 +79,7 @@ func CreateInstancePort(c *gin.Context) {
 }
 
 func DeleteInstancePort(c *gin.Context) {
-	scope, ok := directInstancePortScope(c)
+	scope, ok := directInstanceScope(c, true)
 	if !ok {
 		return
 	}

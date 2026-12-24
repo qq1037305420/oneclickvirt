@@ -70,7 +70,13 @@ func TestLegacyInstancePortsHTTP(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{http.MethodGet, root, "", 400},
+		{http.MethodGet, root, "", 200},
+		{http.MethodGet, root + "?providerId=15", "", 400},
+		{http.MethodGet, root + "?domain=sample.domain", "", 400},
+		{http.MethodGet, "/api/v1/provisions/instances/43/ports", "", 404},
+		{http.MethodDelete, root + "/100", "", 404},
+		{http.MethodDelete, root + "/99", "", 409},
+		{http.MethodPost, root, `{"guestPort":53,"protocol":"tcp","ipv6Enabled":true}`, 409},
 		{http.MethodGet, root + "?providerId=15&domain=SAMPLE.DOMAIN", "", 404},
 		{http.MethodGet, root + "?providerId=16&domain=sample.domain", "", 404},
 		{http.MethodGet, "/api/v1/provisions/instances/43/ports" + query, "", 404},
@@ -84,7 +90,23 @@ func TestLegacyInstancePortsHTTP(t *testing.T) {
 			t.Fatalf("%s %s = %d: %s", tc.method, tc.path, got.Code, got.Body.String())
 		}
 	}
+	// A rename and stale product-node configuration do not affect ID-only NAT.
+	if err := db.Exec("UPDATE instances SET name = 'renamed.domain' WHERE id = 42").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := request(http.MethodGet, root, ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"id":99`) || strings.Contains(got.Body.String(), `"id":100`) {
+		t.Fatalf("renamed instance ID-only list: %d %s", got.Code, got.Body.String())
+	}
 	authContext.UserID = 8
+	if got := request(http.MethodGet, root, ""); got.Code != 404 {
+		t.Fatalf("other owner could list by ID: %d", got.Code)
+	}
+	if got := request(http.MethodPost, root, `{"guestPort":443,"protocol":"tcp"}`); got.Code != 404 {
+		t.Fatalf("other owner could add by ID: %d", got.Code)
+	}
+	if got := request(http.MethodDelete, root+"/99", ""); got.Code != 404 {
+		t.Fatalf("other owner could delete by ID: %d", got.Code)
+	}
 	if got := request(http.MethodGet, root+query, ""); got.Code != 404 {
 		t.Fatalf("other owner could list: %d %s", got.Code, got.Body.String())
 	}
@@ -93,5 +115,11 @@ func TestLegacyInstancePortsHTTP(t *testing.T) {
 	authContext.APITokenProviderID = 15
 	if got := request(http.MethodGet, root+query, ""); got.Code != 404 {
 		t.Fatalf("service token could list: %d %s", got.Code, got.Body.String())
+	}
+	if got := request(http.MethodGet, root, ""); got.Code != 404 {
+		t.Fatalf("service token could list by ID: %d", got.Code)
+	}
+	if got := request(http.MethodPost, root, `{"guestPort":443,"protocol":"tcp"}`); got.Code != 404 {
+		t.Fatalf("service token could add by ID: %d", got.Code)
 	}
 }

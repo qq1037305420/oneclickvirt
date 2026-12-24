@@ -413,7 +413,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         'networkType', 'sshHost', 'sshPort', 'username', 'maxTraffic',
     ], true)) + ['guestPassword' => $legacyName === null && (!$nodeMismatch || $sameDomain) && $includeGuestPassword && $state === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
-    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch, 'sameDomain' => $sameDomain];
+    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch];
 }
 
 function oneclickvirt_boundTraffic($params, $instance, $nodeMismatch = false)
@@ -601,22 +601,17 @@ function oneclickvirt_saveNATAddress($params, $bound)
 {
     $instance = $bound['data'];
     $address = oneclickvirt_customerIPv4($instance);
-    if ((!empty($bound['nodeMismatch']) && empty($bound['sameDomain']))
-        || !in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
+    if (!in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
         || !is_string($address)
         || filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
         return true;
     }
     try {
-        $query = function () use ($params, $instance, $bound) {
-            $row = Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
+        $query = function () use ($params, $instance) {
+            return Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
                 ->where('serverid', oneclickvirt_serverId($params))
                 ->where('dcimid', (int) $instance['id'])
                 ->where('domainstatus', 'in', ['Active', 'Suspended']);
-            if (!empty($bound['nodeMismatch'])) {
-                $row->where('domain', $instance['name']);
-            }
-            return $row;
         };
         $row = $query()->field('dedicatedip')->find();
         return $row && (($row['dedicatedip'] ?? '') === $address || $query()->update(['dedicatedip' => $address]));
@@ -978,11 +973,8 @@ function oneclickvirt_directRequest($params, $target, $method, $suffix, $options
         return ['code' => 503, 'msg' => '当前主控不支持按实例 ID 操作，请先更新 OneClickVirt 主控。'];
     }
     if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
-        // A changed product node must not prevent reading or adding NAT
-        // rules for the same saved ID and exact instance name. Do not retry
-        // other mutations, rejected permissions, or transport failures.
-        if (($method === 'GET' && in_array($suffix, ['/ports', '/domains', '/ipv6'], true))
-            || ($method === 'POST' && $suffix === '/ports')) {
+        // Read-only lists may use the verified actual node for the same name.
+        if ($method === 'GET' && in_array($suffix, ['/domains', '/ipv6'], true)) {
             $bound = oneclickvirt_boundInstance($params, false, false, true);
             $instance = $bound['data'] ?? [];
             $actualNode = (int) ($instance['providerId'] ?? 0);
@@ -1022,9 +1014,35 @@ function oneclickvirt_clientResult($res, $default, $failure)
     return oneclickvirt_reply(true, $default) + ['data' => $res['data'] ?? []];
 }
 
+// NAT always uses the server-side host binding. The controller resolves
+// the actual provider from the primary key and enforces admin ownership.
+function oneclickvirt_natRequest($params, $method, $suffix = '', $options = [])
+{
+    $host = (int) ($params['hostid'] ?? 0);
+    $server = oneclickvirt_serverId($params);
+    if ($host < 1 || $server < 1) {
+        return ['code' => 400, 'msg' => '缺少主机服务绑定。'];
+    }
+    $row = Db::name('host')->where('id', $host)->where('serverid', $server)
+        ->field('dcimid,domainstatus')->find();
+    $id = (int) ($row['dcimid'] ?? 0);
+    $state = $row['domainstatus'] ?? '';
+    if ($id < 1) {
+        return ['code' => 409, 'msg' => '主机服务尚未绑定实例 ID。'];
+    }
+    if ($state !== 'Active' && !($method === 'GET' && $state === 'Suspended')) {
+        return ['code' => 409, 'msg' => '当前主机服务状态不允许 NAT 操作。'];
+    }
+    $result = oneclickvirt_request($params, $method, '/api/v1/provisions/instances/' . $id . '/ports' . $suffix, $options);
+    if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
+        return ['code' => 404, 'msg' => '主控找不到实例 ID ' . $id . ' 或对应端口规则，或当前账号没有权限。'];
+    }
+    return $result;
+}
+
 function oneclickvirt_natlist($params)
 {
-    return oneclickvirt_clientResult(oneclickvirt_instanceList($params, '/ports'), '端口规则已读取。', '暂时无法读取端口规则。');
+    return oneclickvirt_clientResult(oneclickvirt_natRequest($params, 'GET'), '端口规则已读取。', '暂时无法读取端口规则。');
 }
 
 function oneclickvirt_natadd($params)
@@ -1040,7 +1058,7 @@ function oneclickvirt_natadd($params)
     }
     $description = trim((string) input('post.description', ''));
     $description = function_exists('mb_substr') ? mb_substr($description, 0, 100, 'UTF-8') : $description;
-    $res = oneclickvirt_instanceRequest($params, 'POST', '/ports', ['json' => [
+    $res = oneclickvirt_natRequest($params, 'POST', '', ['json' => [
         'guestPort' => $port, 'protocol' => $protocol, 'description' => $description, 'ipv6Enabled' => false,
         'manualPortLimit' => max(0, (int) ($params['configoptions']['nat_limit'] ?? 5)), 'udpEnabled' => $udp,
     ]]);
@@ -1051,7 +1069,7 @@ function oneclickvirt_natdel($params)
 {
     $id = (int) input('post.portId', input('post.id', 0));
     if ($id < 1) { return oneclickvirt_reply(false, '规则 ID 无效。'); }
-    return oneclickvirt_clientResult(oneclickvirt_instanceRequest($params, 'DELETE', '/ports/' . $id), '端口删除任务已提交。', '端口删除未确认。');
+    return oneclickvirt_clientResult(oneclickvirt_natRequest($params, 'DELETE', '/' . $id), '端口删除任务已提交。', '端口删除未确认。');
 }
 function oneclickvirt_ipv6info($params)
 {
