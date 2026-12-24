@@ -413,7 +413,7 @@ function oneclickvirt_boundInstance($params, $includeGuestPassword = false, $rec
         'networkType', 'sshHost', 'sshPort', 'username', 'maxTraffic',
     ], true)) + ['guestPassword' => $legacyName === null && (!$nodeMismatch || $sameDomain) && $includeGuestPassword && $state === 'Active'
         && ($params['domainstatus'] ?? '') === 'Active' ? (string) ($result['data']['password'] ?? '') : ''];
-    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch];
+    return ['code' => 200, 'data' => $instance, 'bindingSynced' => $bindingSynced, 'nodeMismatch' => $nodeMismatch, 'sameDomain' => $sameDomain];
 }
 
 function oneclickvirt_boundTraffic($params, $instance, $nodeMismatch = false)
@@ -601,18 +601,22 @@ function oneclickvirt_saveNATAddress($params, $bound)
 {
     $instance = $bound['data'];
     $address = oneclickvirt_customerIPv4($instance);
-    if (!empty($bound['nodeMismatch'])
+    if ((!empty($bound['nodeMismatch']) && empty($bound['sameDomain']))
         || !in_array($instance['networkType'] ?? '', ['nat_ipv4', 'nat_ipv4_ipv6'], true)
         || !is_string($address)
         || filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
         return true;
     }
     try {
-        $query = function () use ($params, $instance) {
-            return Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
+        $query = function () use ($params, $instance, $bound) {
+            $row = Db::name('host')->where('id', (int) ($params['hostid'] ?? 0))
                 ->where('serverid', oneclickvirt_serverId($params))
                 ->where('dcimid', (int) $instance['id'])
                 ->where('domainstatus', 'in', ['Active', 'Suspended']);
+            if (!empty($bound['nodeMismatch'])) {
+                $row->where('domain', $instance['name']);
+            }
+            return $row;
         };
         $row = $query()->field('dedicatedip')->find();
         return $row && (($row['dedicatedip'] ?? '') === $address || $query()->update(['dedicatedip' => $address]));
@@ -974,7 +978,24 @@ function oneclickvirt_directRequest($params, $target, $method, $suffix, $options
         return ['code' => 503, 'msg' => '当前主控不支持按实例 ID 操作，请先更新 OneClickVirt 主控。'];
     }
     if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
-        return ['code' => 404, 'msg' => '找不到已绑定实例或操作目标，请核对商品节点 ID 和已同步的实例 ID。'];
+        // A changed product node must not prevent reading or adding NAT
+        // rules for the same saved ID and exact instance name. Do not retry
+        // other mutations, rejected permissions, or transport failures.
+        if (($method === 'GET' && in_array($suffix, ['/ports', '/domains', '/ipv6'], true))
+            || ($method === 'POST' && $suffix === '/ports')) {
+            $bound = oneclickvirt_boundInstance($params, false, false, true);
+            $instance = $bound['data'] ?? [];
+            $actualNode = (int) ($instance['providerId'] ?? 0);
+            if (oneclickvirt_ok($bound) && (int) ($instance['id'] ?? 0) === $target['instanceId']
+                && ($instance['name'] ?? '') === $target['domain']
+                && $actualNode > 0 && $actualNode !== $target['providerId']) {
+                $options['query']['providerId'] = $actualNode;
+                $result = oneclickvirt_request($params, $method, $path, $options);
+            }
+        }
+        if (($result['errorCode'] ?? '') === 'PROVISION_NOT_FOUND') {
+            return ['code' => 404, 'msg' => '找不到已绑定实例或操作目标，请核对已同步的实例 ID。'];
+        }
     }
     return $result;
 }
@@ -988,29 +1009,9 @@ function oneclickvirt_instanceRequest($params, $method, $suffix, $options = [], 
     return oneclickvirt_directRequest($params, $target['data'], $method, $suffix, $options);
 }
 
-// Lists have no side effects. If the saved ID is valid but the product
-// node is stale, verify the same host's exact domain before retrying the
-// list against the actual node. Never use this fallback for writes or DNS proof.
 function oneclickvirt_instanceList($params, $suffix)
 {
-    $target = oneclickvirt_instanceTarget($params, true);
-    if (!oneclickvirt_ok($target)) {
-        return $target;
-    }
-    $scope = $target['data'];
-    $result = oneclickvirt_directRequest($params, $scope, 'GET', $suffix);
-    if ((int) ($result['code'] ?? 0) !== 404) {
-        return $result;
-    }
-    $bound = oneclickvirt_boundInstance($params, false, false, true);
-    $instance = $bound['data'] ?? [];
-    $actualNode = (int) ($instance['providerId'] ?? 0);
-    if (!oneclickvirt_ok($bound ?? []) || (int) ($instance['id'] ?? 0) !== $scope['instanceId']
-        || ($instance['name'] ?? '') !== $scope['domain'] || $actualNode < 1 || $actualNode === $scope['providerId']) {
-        return $result;
-    }
-    $scope['providerId'] = $actualNode;
-    return oneclickvirt_directRequest($params, $scope, 'GET', $suffix);
+    return oneclickvirt_instanceRequest($params, 'GET', $suffix, [], true);
 }
 
 function oneclickvirt_clientResult($res, $default, $failure)

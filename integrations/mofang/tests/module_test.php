@@ -351,12 +351,17 @@ namespace {
     }
     $GLOBALS['test_fields'] = ['post.guestPort'=>443,'post.protocol'=>'tcp'];
     $calls = count(Client::$requests);
-    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND']];
-    check(oneclickvirt_natadd($params)['status'] === 'error'
-        && count(Client::$requests) === $calls + 1 && end(Client::$requests)[2]['query']['providerId'] === 2,
-        'NAT writes must not retry against a different node after an ownership error');
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $actualNode, ['code'=>200,'data'=>['portId'=>8]]];
+    check(oneclickvirt_natadd($params)['status'] === 'success'
+        && count(Client::$requests) === $calls + 3 && end(Client::$requests)[2]['query']['providerId'] === 9
+        && end(Client::$requests)[1] === '/api/v1/provisions/instances/42/ports',
+        'NAT writes must retry only on the verified actual node of the same saved ID and domain');
     $unmatched = $actualNode;
     $unmatched['data']['name'] = 'other-host';
+    $calls = count(Client::$requests);
+    Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $unmatched];
+    check(oneclickvirt_natadd($params)['status'] === 'error' && count(Client::$requests) === $calls + 2
+        && Client::$responses === [], 'NAT writes must not retry against an unrelated instance name');
     $calls = count(Client::$requests);
     Client::$responses = [['code'=>404,'errorCode'=>'PROVISION_NOT_FOUND'], $unmatched];
     check(oneclickvirt_natlist($params)['status'] === 'error' && count(Client::$requests) === $calls + 2
@@ -441,6 +446,13 @@ namespace {
         && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43'
         && strpos(json_encode($fragment), 'never-send-this-to-suspended') === false,
         'initial render must use live public IP and traffic without rendering secrets');
+    // A stale product node is not a reason to skip syncing an exact bound instance.
+    $natGuest['data']['providerId'] = 9;
+    \think\Db::$hostRows[841]['dedicatedip'] = '10.0.76.15';
+    Client::$responses = [$natGuest];
+    $read = oneclickvirt_Sync($params);
+    check($read['status'] === 'success' && \think\Db::$hostRows[841]['dedicatedip'] === '198.51.100.43',
+        'same saved ID and exact domain on actual node must sync the public IP');
     // A saved stale ID should be replaced only after a unique exact match.
     \think\Db::$hostRows[841]['dcimid'] = 90;
     Client::$responses = [['code'=>404,'msg'=>'资源不存在'], $list, $guest];
