@@ -5,9 +5,9 @@ import "testing"
 func TestNATCustomerIPv4(t *testing.T) {
 	node := Provider{Endpoint: "198.51.100.42:2222", PortIP: "10.0.76.15", NetworkType: "nat_ipv4_ipv6"}
 	for _, tc := range []struct {
-		kind string
+		kind   string
 		stored string
-		want string
+		want   string
 	}{
 		{"nat_ipv4", "10.0.76.15", "198.51.100.42"},
 		{"nat_ipv4_ipv6", "10.0.76.15", "198.51.100.42"},
@@ -34,8 +34,18 @@ func TestNATCustomerIPv4(t *testing.T) {
 		}
 	}
 	node.Endpoint, node.PortIP = "198.51.100.42", "203.0.113.2"
-	if got := NATCustomerIPv4(instance, node); got != instance.PublicIP {
-		t.Fatalf("public listener must not be replaced by SSH endpoint: %q", got)
+	if got := NATCustomerIPv4(instance, node); got != node.PortIP {
+		t.Fatalf("public listener must take precedence over node SSH endpoint: %q", got)
+	}
+	node.PortIP = node.Endpoint
+	if got := NATCustomerIPv4(instance, node); got != node.Endpoint {
+		t.Fatalf("same public SSH and listener must replace stale internal IP: %q", got)
+	}
+	for _, bind := range []string{"", "10.0.0.1", "100.64.0.1"} {
+		node.PortIP = bind
+		if got := NATCustomerIPv4(instance, node); got != node.Endpoint {
+			t.Fatalf("nonpublic listener %q must use public SSH endpoint: %q", bind, got)
+		}
 	}
 }
 

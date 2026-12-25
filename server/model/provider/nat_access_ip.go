@@ -23,19 +23,15 @@ func natPublicIPv4(value string) string {
 }
 
 // NATCustomerIPv4 only changes the displayed IP, never the listening address.
-// When a NAT node binds a private NIC, use its public SSH address.
+// Prefer the instance SSH override, public NAT listener, then node SSH address.
 func NATCustomerIPv4(instance Instance, node Provider) string {
 	kind := instance.NetworkType
 	if kind == "" {
 		kind = node.NetworkType
 	}
 	if kind == "nat_ipv4" || kind == "nat_ipv4_ipv6" {
-		// The instance SSH address is an existing explicit access override.
-		if ip := natPublicIPv4(instance.SSHHost); ip != "" {
-			return ip
-		}
-		if bind := ipv4Host(node.PortIP); bind != nil && bind.IsPrivate() {
-			if ip := natPublicIPv4(node.Endpoint); ip != "" {
+		for _, address := range []string{instance.SSHHost, node.PortIP, node.Endpoint} {
+			if ip := natPublicIPv4(address); ip != "" {
 				return ip
 			}
 		}

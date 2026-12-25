@@ -399,4 +399,20 @@ func TestRenderNATPublicIPUsesSSHAddressWithoutChangingListener(t *testing.T) {
 	if err := s.db.Select("id", "public_ip").Take(&vm, id).Error; err != nil || vm.PublicIP != "10.0.76.15" {
 		t.Fatalf("stored listener changed: %#v, %v", vm.PublicIP, err)
 	}
+	// Existing instances can have a stale private IP even when both
+	// provider addresses are the same public IPv4.
+	if err := s.db.Model(&providerModel.Provider{}).Where("id = ?", in.ProviderID).
+		Update("port_ip", "198.51.100.42").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Table("instances").Where("id = ?", id).Update("ssh_host", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err = renderInstance(s.db, in.ProviderID, Result{InstanceID: &id})
+	if err != nil || got.Instance == nil || got.Instance.PublicIP != "198.51.100.42" || got.Instance.SSHPort != 10012 {
+		t.Fatalf("same public SSH and port IP: %#v, %v", got.Instance, err)
+	}
+	if err := s.db.Select("id", "public_ip").Take(&vm, id).Error; err != nil || vm.PublicIP != "10.0.76.15" {
+		t.Fatalf("stored listener changed on rendering: %#v, %v", vm.PublicIP, err)
+	}
 }
